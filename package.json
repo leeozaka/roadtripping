@@ -2,10 +2,12 @@
   "name": "roadtripping",
   "version": "1.0.0",
   "scripts": {
-    "test": "cargo test --manifest-path backend/Cargo.toml",
+    "test": "cargo test --manifest-path backend/Cargo.toml && npm run test:watcher",
     "dev": "astro dev",
     "build": "astro build",
-    "start": "node dist/server/entry.mjs"
+    "start": "node dist/server/entry.mjs",
+    "watch:health": "node scripts/watch-health.mjs",
+    "test:watcher": "node --test scripts/watch-health.test.mjs"
   },
   "repository": {
     "type": "git",
@@ -14,6 +16,10 @@
   "type": "module",
   "dependencies": {
     "@astrojs/node": "^11.2.2",
+    "@opentelemetry/api-logs": "^0.223.0",
+    "@opentelemetry/exporter-logs-otlp-http": "^0.303.0",
+    "@opentelemetry/resources": "^3.2.0",
+    "@opentelemetry/sdk-logs": "^3.2.0",
     "astro": "^7.5.3",
     "maplibre-gl": "^6.23.1",
     "openid-client": "^6.9.1"

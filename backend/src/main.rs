@@ -104,9 +104,36 @@ async fn preview(State(pool): State<PgPool>, Query(input): Query<Preview>) -> Ap
     Ok(Json(json!(changes)))
 }
 
-async fn health(State(pool): State<PgPool>) -> ApiResult {
-    sqlx::query("SELECT 1").execute(&pool).await?;
-    Ok(Json(json!({"status": "ok"})))
+#[derive(Clone)]
+struct HealthState {
+    pool: PgPool,
+    keycloak: Option<identity::Keycloak>,
+}
+
+async fn health(State(state): State<HealthState>) -> (StatusCode, Json<Value>) {
+    let database = async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            sqlx::query("SELECT 1").execute(&state.pool),
+        )
+        .await
+        .is_ok_and(|query| query.is_ok())
+    };
+    let identity = async {
+        match state.keycloak {
+            Some(keycloak) => keycloak.available().await,
+            None => true,
+        }
+    };
+    let (database, identity) = tokio::join!(database, identity);
+    if database && identity {
+        (StatusCode::OK, Json(json!({"status": "ok"})))
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status": "unavailable"})),
+        )
+    }
 }
 
 #[tokio::main]
@@ -117,7 +144,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&std::env::var("DATABASE_URL")?)
         .await?;
     let keycloak = identity::Keycloak::from_env()?;
-    let app = match keycloak {
+    let app = match keycloak.clone() {
         Some(keycloak) => workspaces::router(pool.clone(), keycloak).await?,
         None => {
             sqlx::query("CREATE TABLE IF NOT EXISTS demo_trip (id integer PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)")
@@ -130,7 +157,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .route("/trip/move-preview", get(preview))
                 .with_state(pool.clone())
         }
-    }.merge(Router::new().route("/health", get(health)).with_state(pool));
+    }.merge(Router::new().route("/health", get(health)).with_state(HealthState { pool, keycloak }));
     let port =
         std::env::var("ROADTRIPPING_API_PORT").map_or(Ok(4100), |port| port.parse::<u16>())?;
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;

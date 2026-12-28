@@ -66,6 +66,24 @@ impl Keycloak {
         }))
     }
 
+    pub async fn available(&self) -> bool {
+        #[derive(Deserialize)]
+        struct Discovery {
+            issuer: String,
+        }
+        async {
+            self.client
+                .get(format!("{}/.well-known/openid-configuration", self.issuer))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Discovery>()
+                .await
+        }
+        .await
+        .is_ok_and(|metadata| metadata.issuer == self.issuer)
+    }
+
     fn endpoint(&self, endpoint: &str) -> String {
         format!("{}/protocol/openid-connect/{endpoint}", self.issuer)
     }

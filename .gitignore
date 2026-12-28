@@ -3,3 +3,5 @@ dist/
 .astro/
 backend/target/
 .env
+.roadtripping-watcher.json
+.roadtripping-watcher.json.*.tmp

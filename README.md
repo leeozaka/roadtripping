@@ -29,7 +29,7 @@ npm test
 
 Repayments reserve the recorded amount while awaiting review. Confirmation reduces the assigned balance. The demo lets you simulate the recipient confirming, or the creator confirming for an unregistered companion.
 
-Remaining milestones include persistent places and live routing, shared-cache invalidation, and OpenTelemetry alert delivery. The development demo uses one PostgreSQL document for the sample trip.
+Remaining milestones include persistent places and live routing, and shared-cache invalidation. The development demo uses one PostgreSQL document for the sample trip.
 
 ## Brazil map and routing
 
@@ -62,3 +62,23 @@ Creating or joining a trip records acceptance of the current privacy notice. Add
 Account deletion immediately removes Roadtripping access and clears membership and scheduling preferences. Shared trips retain ledger references under numbered former-traveler labels, and ownership passes to the earliest remaining account holder. Trips with no remaining account holders are removed. Free-form trip content is shared data and can still contain names typed by travelers. Keycloak account deletion is managed by the identity administrator.
 
 A Roadtripping subject tombstone expires after 30 days and is cleaned at API startup and hourly while it runs. Expired invitations are cleaned on the same schedule. Production backup rotation and restore procedures must respect the agreed maximum retention of one year from account deletion. These procedures depend on the VPS backup setup.
+
+## VPS health monitoring
+
+The public web `/health` checks the local API, PostgreSQL, and Keycloak discovery when sign-in is enabled. It returns a small status response and uses a bounded deadline. Run `npm run watch:health` as a separate service, ideally on a host that can still report when the application VPS is down.
+
+| Watcher variable | Default or purpose |
+| --- | --- |
+| `ROADTRIPPING_HEALTH_URL` | `http://127.0.0.1:3000/health`. Use the public HTTPS health URL for an external watcher. |
+| `ROADTRIPPING_WATCH_TARGET` | `local`. Set a distinct label, such as `production`. |
+| `ROADTRIPPING_WATCH_STATE` | `.roadtripping-watcher.json`. Use a persistent, private path with one watcher per target. |
+| `ROADTRIPPING_WATCH_INTERVAL_SECONDS` | 30 seconds |
+| `ROADTRIPPING_WATCH_TIMEOUT_SECONDS` | 10 seconds |
+| `ROADTRIPPING_WATCH_FAILURES` | 3 consecutive failures before warning |
+| `ROADTRIPPING_WATCH_RECOVERIES` | 2 consecutive successes before reporting recovery |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Optional OpenTelemetry collector URL ending in `/v1/logs`. Standard OTLP headers are supported. |
+| `ROADTRIPPING_ALERTMANAGER_URL` | Optional trusted Alertmanager URL ending in `/api/v2/alerts`. |
+
+Configure Alertmanager to route `alertname=RoadtrippingUnavailable` to the development team and enable resolved notifications for that receiver. The watcher refreshes active alerts and retries failed deliveries. It writes incident and recovery events to standard output and optionally exports them to OpenTelemetry. Its log records contain the configured target, event name, and message. Use a supervisor to restart the watcher itself. Investigate outages and recover services manually.
+
+On an alert, check web and API response status, PostgreSQL readiness, and the configured Keycloak issuer. Check the app service logs for database or identity warnings. Confirm recovery from the external watcher after checking the restored service. Route alerts and retain operational logs according to the deployment team's settings.
