@@ -14,7 +14,8 @@
   "type": "module",
   "dependencies": {
     "@astrojs/node": "^11.2.2",
-    "astro": "^7.5.3"
+    "astro": "^7.5.3",
+    "maplibre-gl": "^6.23.1"
   },
   "private": true
 }

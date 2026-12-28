@@ -1,0 +1,82 @@
+---
+import 'maplibre-gl/dist/maplibre-gl.css';
+const { features } = Astro.props;
+---
+<div class="route-map" data-route-map={JSON.stringify(features)} aria-label="Map of scheduled stops">
+  <p class="map-status" role="status">Loading map…</p>
+</div>
+<script>
+  import { Map, LngLatBounds, Marker, NavigationControl, Popup, setWorkerUrl } from 'maplibre-gl';
+  import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+  import boundary from '../data/brazil.json';
+
+  setWorkerUrl(workerUrl);
+
+  const symbols = { Drive: '↗', Food: '●', Stay: '■', Outdoors: '▲', Explore: '◆' };
+
+  for (const container of document.querySelectorAll<HTMLElement>('[data-route-map]')) {
+    const data = JSON.parse(container.dataset.routeMap ?? '{}');
+    const status = container.querySelector('.map-status');
+    try {
+      const map = new Map({
+        container,
+        center: [-47, -15],
+        zoom: 3.35,
+        maxZoom: 13,
+        scrollZoom: false,
+        attributionControl: false,
+        style: {
+          version: 8,
+          sources: {
+            boundary: { type: 'geojson', data: boundary },
+            route: { type: 'geojson', data },
+          },
+          layers: [
+            { id: 'water', type: 'background', paint: { 'background-color': '#e1eff0' } },
+            { id: 'land', source: 'boundary', type: 'fill',
+              paint: { 'fill-color': '#c7ddbf', 'fill-outline-color': '#819f86' } },
+            { id: 'route', source: 'route', type: 'line',
+              filter: ['==', '$type', 'LineString'], layout: { 'line-cap': 'round', 'line-join': 'round' },
+              paint: { 'line-color': '#275e51', 'line-width': 3, 'line-dasharray': [3, 2] } },
+          ],
+        },
+      });
+      map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
+      map.once('error', () => {
+        if (status) status.textContent = 'Map unavailable. The route list is below.';
+      });
+      map.once('load', () => {
+        status?.remove();
+        const bounds = new LngLatBounds();
+        for (const item of data.features) {
+          if (item.geometry.type === 'LineString') {
+            for (const point of item.geometry.coordinates) bounds.extend(point);
+            continue;
+          }
+          const point = item.geometry.coordinates;
+          const stop = item.properties;
+          const marker = document.createElement('button');
+          marker.type = 'button';
+          marker.className = 'route-marker';
+          marker.dataset.category = stop.tag;
+          marker.textContent = symbols[stop.tag as keyof typeof symbols] ?? '◆';
+          marker.setAttribute('aria-label', `${stop.tag}: ${stop.title}`);
+          const content = document.createElement('div');
+          const title = document.createElement('strong');
+          title.textContent = stop.title;
+          const address = document.createElement('p');
+          address.textContent = stop.place;
+          content.append(title, address);
+          new Marker({ element: marker })
+            .setLngLat(point)
+            .setPopup(new Popup({ offset: 18 }).setDOMContent(content))
+            .addTo(map);
+          bounds.extend(point);
+        }
+        if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 55, maxZoom: 10, animate: false });
+      });
+    } catch {
+      if (status) status.textContent = 'Map unavailable. The route list is below.';
+    }
+  }
+</script>

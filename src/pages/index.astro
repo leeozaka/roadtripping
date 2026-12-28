@@ -1,4 +1,5 @@
 ---
+import RouteMap from '../components/RouteMap.astro';
 import { api } from '../lib/api';
 import '../styles.css';
 
@@ -6,7 +7,7 @@ let message = '';
 let changes = [];
 let pending: FormData | undefined;
 let trip;
-const sections = ['itinerary', 'expenses', 'travelers', 'settings'];
+const sections = ['itinerary', 'routes', 'expenses', 'travelers', 'settings'];
 const requestedSection = Astro.url.searchParams.get('view') ?? 'itinerary';
 const active = sections.includes(requestedSection) ? requestedSection : 'itinerary';
 Astro.response.headers.set('Cache-Control', 'no-store');
@@ -75,14 +76,18 @@ try {
   message = 'Trip data is temporarily unavailable. Try again shortly.';
 }
 
-const labels: Record<string, string> = { itinerary: 'Itinerary', expenses: 'Expenses', travelers: 'Travelers', settings: 'Settings' };
-const icons: Record<string, string> = { itinerary: '◷', expenses: '◉', travelers: '♧', settings: '⚙' };
+const labels: Record<string, string> = { itinerary: 'Itinerary', routes: 'Routes', expenses: 'Expenses', travelers: 'Travelers', settings: 'Settings' };
+const icons: Record<string, string> = { itinerary: '◷', routes: '⌖', expenses: '◉', travelers: '♧', settings: '⚙' };
 const dayLabel = (day: string) => new Intl.DateTimeFormat('en', {
   weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC',
 }).format(new Date(day + 'T00:00:00Z'));
 const zones = ['America/Sao_Paulo', 'America/Manaus', 'America/Rio_Branco', 'America/Noronha'];
 const tags = ['Drive', 'Food', 'Stay', 'Outdoors', 'Explore'];
 const modes = [['', 'Ask each time'], ['only', 'Move only this stop'], ['shift', 'Shift later stops on the same day']];
+const routeDays = Object.entries(trip?.routes.days ?? {}) as [string, any][];
+const selectedDate = Astro.url.searchParams.get('day') ?? '';
+const selectedRoute = routeDays.find(([day]) => day === selectedDate)?.[1];
+const visibleRoutes = selectedRoute ? [[selectedDate, selectedRoute]] : routeDays;
 const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
 ---
 
@@ -177,6 +182,10 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
           <input type="hidden" name="action" value="add_stop" />
           <label>Name<input name="title" required maxlength="160" placeholder="Lunch in Paraty" /></label>
           <label>Place or address<input name="place" required maxlength="160" placeholder="Centro Histórico, Paraty" /></label>
+          <fieldset class="pin-fields"><legend>Map pin (optional)</legend>
+            <label>Latitude<input name="latitude" inputmode="decimal" placeholder="-23.2198" /></label>
+            <label>Longitude<input name="longitude" inputmode="decimal" placeholder="-44.7131" /></label>
+          </fieldset>
           <label>Category<select name="tag">{tags.map(tag => <option>{tag}</option>)}</select></label>
           <label>Local start <span class="muted">(optional)</span><input name="time" type="datetime-local" /></label>
           <label>Time zone<select name="timezone">{zones.map(zone => <option value={zone}>{zone.replaceAll('_', ' ')}</option>)}</select></label>
@@ -185,6 +194,37 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
         </form>
       </section>
     </div>}
+
+    {trip && active === 'routes' && <section class="routes">
+      <div class="section-head"><h2>Trip routes</h2><span class="muted">Sample driving routes</span></div>
+      {trip.routes.next && <div class="panel next-stop">
+        <div><p class="muted">Next stop · {dayLabel(trip.routes.next.local.slice(0, 10))} · {trip.routes.next.local.slice(11)}</p>
+          <h3>{trip.routes.next.title}</h3><p>{trip.routes.next.place}</p>
+        </div>
+        <a href={trip.routes.next.navigation} target="_blank" rel="noreferrer">Get directions ↗</a>
+      </div>}
+      <nav class="route-tabs" aria-label="Route dates">
+        <a href="/?view=routes" aria-current={!selectedRoute ? 'page' : undefined}>All days</a>
+        {routeDays.map(([day]) => <a href={`/?view=routes&day=${day}`} aria-current={day === selectedDate ? 'page' : undefined}>{dayLabel(day)}</a>)}
+      </nav>
+      <RouteMap features={selectedRoute?.map ?? trip.routes.overview} />
+      <p class="map-credit">Boundary data from Natural Earth. Sample routes generated with OSRM using © OpenStreetMap contributors.</p>
+      {!visibleRoutes.length && <p class="panel">Schedule stops to see routes by day.</p>}
+      {visibleRoutes.map(([day, route]) => <section class="day route-day">
+        <div class="section-head"><h3>{dayLabel(day)}</h3>
+          <span class="muted">{route.missing_legs && !route.sample_km ? 'Distance unavailable' : `≈ ${route.sample_km} km`}</span>
+        </div>
+        {route.missing_legs > 0 && <p class="muted">{route.missing_legs} {route.missing_legs === 1 ? 'leg without' : 'legs without'} a sample distance.</p>}
+        {route.stops.map(stop => <article class="stop">
+          <time>{stop.local.slice(11)}</time>
+          <div class="stop-main"><span class={`tag tag-${stop.tag.toLowerCase()}`}>{stop.tag}</span>
+            <h4>{stop.title}</h4>
+            <a href={stop.navigation} target="_blank" rel="noreferrer">{stop.place} ↗</a>
+            {!stop.pin && <p class="muted">Map pin unavailable</p>}
+          </div>
+        </article>)}
+      </section>)}
+    </section>}
 
     {trip && active === 'expenses' && <div class="content-grid">
       <section>

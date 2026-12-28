@@ -1,3 +1,4 @@
+use crate::routes::{self, Pin};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ pub struct Stop {
     pub timezone: TzName,
     pub start: Option<DateTime<Utc>>,
     pub return_to_hotel: bool,
+    #[serde(default)]
+    pub pin: Option<Pin>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +94,8 @@ pub enum Action {
         timezone: String,
         time: Option<String>,
         return_to_hotel: Option<String>,
+        latitude: Option<String>,
+        longitude: Option<String>,
     },
     Move {
         id: usize,
@@ -186,6 +191,8 @@ impl Trip {
                 timezone,
                 time,
                 return_to_hotel,
+                latitude,
+                longitude,
             } => {
                 let zone = timezone
                     .parse::<Tz>()
@@ -201,6 +208,10 @@ impl Trip {
                     timezone: TzName(timezone),
                     start,
                     return_to_hotel: return_to_hotel.is_some(),
+                    pin: Pin::parse(
+                        latitude.as_deref().unwrap_or(""),
+                        longitude.as_deref().unwrap_or(""),
+                    )?,
                 });
             }
             Action::Move { id, time, mode } => {
@@ -419,7 +430,7 @@ impl Trip {
         for (id, stop) in ordered {
             let local = stop.start.map(|time| local_time(stop, time));
             let value = serde_json::json!({"id": id, "stop": stop, "local": local,
-                "navigation": format!("https://www.google.com/maps/search/?api=1&query={}", url_query(&stop.place))});
+                "navigation": routes::navigation(stop)});
             match stop.start {
                 Some(time) => days.entry(day(stop, time)).or_default().push(value),
                 None => backlog.push(value),
@@ -456,7 +467,7 @@ impl Trip {
             })
             .collect::<Vec<_>>();
         serde_json::json!({"title": self.title, "shopping": shopping, "timezone": self.timezone, "people":self.people,
-            "days": days, "backlog": backlog, "bills": bills, "debts": debts, "repayments": repayments,
+            "days": days, "backlog": backlog, "bills": bills, "debts": debts, "repayments": repayments, "routes": routes::view(&self.stops, Utc::now()),
             "total": money(self.bills.iter().map(|bill| bill.total).sum()),
             "open": money(self.bills.iter().map(|bill| bill.total - bill.shares.values().sum::<i64>()).sum()),
             "move_default": self.move_default,
@@ -493,14 +504,14 @@ impl MoveChange {
     }
 }
 
-fn local_time(stop: &Stop, time: DateTime<Utc>) -> String {
+pub(crate) fn local_time(stop: &Stop, time: DateTime<Utc>) -> String {
     let zone = stop.timezone.0.parse::<Tz>().unwrap_or(chrono_tz::UTC);
     time.with_timezone(&zone)
         .format("%Y-%m-%dT%H:%M")
         .to_string()
 }
 
-fn day(stop: &Stop, time: DateTime<Utc>) -> String {
+pub(crate) fn day(stop: &Stop, time: DateTime<Utc>) -> String {
     local_time(stop, time)[..10].to_owned()
 }
 
@@ -515,7 +526,7 @@ fn money(cents: i64) -> String {
     format!("R$ {},{:02}", groups.join("."), cents % 100)
 }
 
-fn url_query(value: &str) -> String {
+pub(crate) fn url_query(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {
@@ -577,6 +588,7 @@ pub fn sample() -> Trip {
                 timezone: TzName(zone.to_string()),
                 start: time.map(|time| parse_time(time, zone).unwrap()),
                 return_to_hotel: false,
+                pin: None,
             })
             .collect(),
         bills: vec![Bill {
@@ -793,6 +805,8 @@ mod tests {
             timezone: "America/Rio_Branco".into(),
             time: Some("2027-02-18T23:45".into()),
             return_to_hotel: None,
+            latitude: None,
+            longitude: None,
         })
         .unwrap();
         let view = trip.view();

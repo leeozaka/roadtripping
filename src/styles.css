@@ -69,3 +69,21 @@ legend{font-size:.83rem;font-weight:650}
 .settings{margin-top:1.8rem;max-width:470px}
 @media(max-width:960px){body{grid-template-columns:175px minmax(0,1fr)}main{padding:1.4rem}.sidebar{padding:1.4rem .75rem}.content-grid{gap:1rem}}
 @media(max-width:760px){body{display:block}.sidebar{gap:.6rem;border-right:0;border-bottom:1px solid var(--line);padding:.65rem 1rem}nav{display:flex;flex-wrap:wrap;gap:.15rem}nav a{font-size:.8rem;padding:.34rem .45rem;gap:.2rem}nav span{display:none}.trip-note{display:none}main{padding:1rem}.content-grid{grid-template-columns:minmax(0,1fr);margin-top:1rem}.hero{border-radius:12px}}
+.pin-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem}
+.routes{margin-top:1.8rem}
+.next-stop{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+.next-stop h3{margin:.25rem 0}
+.next-stop a{font-weight:650}
+.route-tabs{display:flex;gap:.3rem;flex-wrap:wrap;margin:.7rem 0}
+.route-map{position:relative;height:clamp(270px,50vw,500px);background:#e1eff0;border:1px solid var(--line);border-radius:13px}
+.map-status{position:absolute;top:1rem;left:1rem;z-index:1;background:white;border-radius:6px;padding:.55rem .7rem}
+.map-credit{font-size:.75rem;color:var(--muted);margin:.4rem 0 1rem}
+.route-day{margin-top:.75rem}
+.route-day .section-head{margin-bottom:.25rem}
+.route-marker{display:grid;place-items:center;padding:0;width:30px;height:30px;border:2px solid white;border-radius:50%;box-shadow:0 1px 5px #153d3477;color:#fff;background:#255b4a}
+.route-marker[data-category="Stay"]{background:#6b4278}
+.route-marker[data-category="Food"]{background:#965019}
+.route-marker[data-category="Drive"]{background:#35566c}
+.route-marker[data-category="Explore"]{background:#6c5931}
+.maplibregl-popup-content{color:#20352e;padding-right:1.4rem}
+.maplibregl-popup-close-button{width:auto;height:auto;padding:0 .25rem;color:#20352e;background:transparent}

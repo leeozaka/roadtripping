@@ -1,4 +1,5 @@
 mod domain;
+mod routes;
 
 use axum::{
     Json, Router,
