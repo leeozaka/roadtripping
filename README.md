@@ -58,9 +58,11 @@ Signed-in travelers can create trips. The creator can invite by verified Keycloa
 
 ## Account privacy
 
-Creating or joining a trip records acceptance of the current privacy notice. Adding a companion requires confirmation that they agreed to share their name, and the app records when permission was confirmed. The notice text is the MVP copy pending review.
+Creating or joining a trip records acceptance of the current privacy notice. Adding a companion requires confirmation that they agreed to share their display name and any optional age or photo, and the app records when permission was confirmed. The notice text is the MVP copy pending review.
 
-Account deletion immediately removes Roadtripping access and clears membership and scheduling preferences. Shared trips retain ledger references under numbered former-traveler labels, and ownership passes to the earliest remaining account holder. Trips with no remaining account holders are removed. Free-form trip content is shared data and can still contain names typed by travelers. Keycloak account deletion is managed by the identity administrator.
+Traveler profiles are visible to trip members. Members can edit their own profile, and the trip owner can edit companion profiles with their permission. The API converts uploaded JPEG and PNG photos to small JPEG thumbnails and discards the uploaded file and its metadata.
+
+Account deletion immediately removes Roadtripping access and clears membership, age, photo, and scheduling preferences. Shared trips retain ledger references under numbered former-traveler labels, and ownership passes to the earliest remaining account holder. Trips with no remaining account holders are removed. Free-form trip content is shared data and can still contain names typed by travelers. Keycloak account deletion is managed by the identity administrator.
 
 A Roadtripping subject tombstone expires after 30 days and is cleaned at API startup and hourly while it runs. Expired invitations are cleaned on the same schedule. Production backup rotation and restore procedures must respect the agreed maximum retention of one year from account deletion. These procedures depend on the VPS backup setup.
 

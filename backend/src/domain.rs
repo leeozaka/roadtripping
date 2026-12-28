@@ -1,3 +1,4 @@
+use crate::profile::{ProfileInput, TravelerProfile};
 use crate::routes::{self, Pin};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use chrono_tz::Tz;
@@ -15,6 +16,10 @@ pub struct Trip {
     pub owner: usize,
     #[serde(default)]
     companion_permissions: BTreeMap<usize, DateTime<Utc>>,
+    #[serde(default)]
+    profiles: BTreeMap<usize, TravelerProfile>,
+    #[serde(default)]
+    former_account_holders: BTreeSet<usize>,
     pub stops: Vec<Stop>,
     #[serde(default)]
     pub places: Vec<SavedPlace>,
@@ -123,6 +128,16 @@ pub enum Action {
         name: String,
         #[serde(default)]
         permission: bool,
+        #[serde(flatten)]
+        profile: ProfileInput,
+    },
+    UpdateProfile {
+        id: usize,
+        name: String,
+        #[serde(default)]
+        permission: bool,
+        #[serde(flatten)]
+        profile: ProfileInput,
     },
     SavePlace {
         title: String,
@@ -232,6 +247,8 @@ impl Trip {
             account_holders: BTreeSet::from([0]),
             owner: 0,
             companion_permissions: BTreeMap::new(),
+            profiles: BTreeMap::new(),
+            former_account_holders: BTreeSet::new(),
             stops: vec![],
             places: vec![],
             hotel: None,
@@ -263,6 +280,8 @@ impl Trip {
 
     pub fn remove_account_holder(&mut self, person: usize) -> bool {
         self.account_holders.remove(&person);
+        self.profiles.remove(&person);
+        self.former_account_holders.insert(person);
         self.people[person] = format!("Former traveler {}", person + 1);
         let Some(&first_member) = self.account_holders.first() else {
             return false;
@@ -277,7 +296,17 @@ impl Trip {
         match action {
             Action::AddPerson {
                 permission: false, ..
-            } => Err("Confirm that the companion agreed to share their name with this trip."),
+            } => Err("Confirm that the companion agreed to share these details with this trip."),
+            Action::UpdateProfile { id, .. } if !self.may_edit_profile(id, person) => {
+                Err("You cannot edit this traveler’s profile.")
+            }
+            Action::UpdateProfile {
+                id,
+                permission: false,
+                ..
+            } if id != person => {
+                Err("Confirm that the companion agreed to share these details with this trip.")
+            }
             Action::ReviewRepayment { id, confirm, .. } => self.apply(Action::ReviewRepayment {
                 id,
                 confirm,
@@ -295,18 +324,81 @@ impl Trip {
         }
     }
 
+    pub fn may_edit_profile(&self, id: usize, viewer: usize) -> bool {
+        id < self.people.len()
+            && !self.former_account_holders.contains(&id)
+            && (id == viewer || (viewer == self.owner && !self.account_holders.contains(&id)))
+    }
+
+    fn save_profile(&mut self, id: usize, profile: TravelerProfile) {
+        if profile.age.is_some() || profile.photo.is_some() {
+            self.profiles.insert(id, profile);
+        } else {
+            self.profiles.remove(&id);
+        }
+    }
+
+    pub fn traveler_profiles(&self, viewer: Option<usize>) -> Vec<serde_json::Value> {
+        self.people.iter().enumerate().map(|(id, name)| {
+            let profile = self.profiles.get(&id);
+            serde_json::json!({"id":id,"name":name,"age":profile.and_then(|profile| profile.age),
+                "has_photo":profile.is_some_and(|profile| profile.photo.is_some()),
+                "editable":viewer.is_none_or(|viewer| self.may_edit_profile(id, viewer))})
+        }).collect()
+    }
+
     pub fn apply(&mut self, action: Action) -> Result<(), &'static str> {
         match action {
-            Action::AddPerson { name, permission } => {
+            Action::AddPerson {
+                name,
+                permission,
+                profile,
+            } => {
                 let name = required(name)?;
                 if self.people.contains(&name) {
                     return Err("This traveler is already on the trip.");
                 }
+                let profile = profile.apply(TravelerProfile::default())?;
+                self.save_profile(self.people.len(), profile);
                 if permission {
                     self.companion_permissions
                         .insert(self.people.len(), Utc::now());
                 }
                 self.people.push(name);
+            }
+            Action::UpdateProfile {
+                id,
+                name,
+                permission,
+                profile,
+            } => {
+                if id >= self.people.len() || self.former_account_holders.contains(&id) {
+                    return Err("Traveler profile not found.");
+                }
+                let name = required(name)?;
+                if self
+                    .people
+                    .iter()
+                    .enumerate()
+                    .any(|(other, existing)| other != id && *existing == name)
+                {
+                    return Err("This traveler is already on the trip.");
+                }
+                // Build from a copy so invalid uploads leave every existing field intact.
+                let current = self
+                    .profiles
+                    .get(&id)
+                    .map(|current| TravelerProfile {
+                        age: current.age,
+                        photo: current.photo.clone(),
+                    })
+                    .unwrap_or_default();
+                let profile = profile.apply(current)?;
+                self.save_profile(id, profile);
+                self.people[id] = name;
+                if permission && !self.account_holders.contains(&id) {
+                    self.companion_permissions.insert(id, Utc::now());
+                }
             }
             Action::SavePlace {
                 title,
@@ -762,6 +854,8 @@ pub fn sample() -> Trip {
         account_holders: demo_account_holders(),
         owner: 0,
         companion_permissions: BTreeMap::new(),
+        profiles: BTreeMap::new(),
+        former_account_holders: BTreeSet::new(),
         people: ["Bia", "Caio", "Luiza"]
             .into_iter()
             .map(str::to_owned)
@@ -956,11 +1050,34 @@ mod tests {
     }
 
     #[test]
+    fn profiles_stay_private_to_trip_members_and_retired_profiles_cannot_be_restored() {
+        let mut trip = sample();
+        let edit = |age: &str| Action::UpdateProfile {
+            id: 2,
+            name: "Luiza".into(),
+            permission: true,
+            profile: ProfileInput {
+                age: Some(age.into()),
+                ..Default::default()
+            },
+        };
+        assert!(trip.apply_as(edit("31"), 0).is_err());
+        trip.apply_as(edit("31"), 2).unwrap();
+        assert!(trip.apply_as(edit("126"), 2).is_err());
+        assert_eq!(trip.traveler_profiles(Some(0))[2]["age"], 31);
+        assert_eq!(trip.traveler_profiles(Some(0))[2]["editable"], false);
+        trip.remove_account_holder(2);
+        assert!(trip.traveler_profiles(Some(0))[2]["age"].is_null());
+        assert!(trip.apply_as(edit("31"), 0).is_err());
+    }
+
+    #[test]
     fn companion_permissions_are_required_for_account_holders() {
         let mut trip = Trip::new("Trip".into(), "Creator".into()).unwrap();
         let companion = |permission| Action::AddPerson {
             name: "Companion".into(),
             permission,
+            profile: ProfileInput::default(),
         };
         assert!(trip.apply_as(companion(false), 0).is_err());
         trip.apply_as(companion(true), 0).unwrap();

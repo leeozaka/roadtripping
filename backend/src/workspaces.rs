@@ -2,11 +2,13 @@ use crate::{
     ApiError, ApiResult, Preview,
     domain::{Action, MoveMode, Trip, required},
     identity::{Identity, Keycloak},
+    photo_response,
 };
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::HeaderMap,
+    response::Response,
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
@@ -55,6 +57,7 @@ pub async fn router(pool: PgPool, keycloak: Keycloak) -> Result<Router, sqlx::Er
         .route("/workspaces", get(list_trips).post(create_trip))
         .route("/workspaces/{id}", get(trip))
         .route("/workspaces/{id}/actions", post(act))
+        .route("/workspaces/{id}/travelers/{person}/photo", get(photo))
         .route("/workspaces/{id}/move-preview", get(preview))
         .route("/workspaces/{id}/invitations", post(invite))
         .route("/workspaces/{id}/join", post(join))
@@ -163,8 +166,28 @@ async fn trip(
     .ok_or(ApiError::NotFound)?;
     preferences.load(&mut trip);
     let mut view = trip.view();
+    view["travelers"] = json!(trip.traveler_profiles(Some(person as usize)));
     view["viewer"] = json!({"person_id":person, "creator":person as usize == trip.owner});
     Ok(Json(view))
+}
+
+async fn photo(
+    State(state): State<WorkspaceState>,
+    Path((id, person)): Path<(i64, u32)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let identity = state.authenticate(&headers).await?;
+    let photo = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT t.data->'profiles'->$3->>'photo' FROM workspaces t
+         JOIN workspace_members m ON m.workspace_id = t.id WHERE t.id = $1 AND m.subject = $2",
+    )
+    .bind(id)
+    .bind(identity.subject)
+    .bind(person.to_string())
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
+    photo_response(photo)
 }
 
 async fn act(

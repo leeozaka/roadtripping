@@ -89,3 +89,6 @@ legend{font-size:.83rem;font-weight:650}
 .maplibregl-popup-close-button{width:auto;height:auto;padding:0 .25rem;color:#20352e;background:transparent}
 .account-actions{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
 .account-actions button{font-size:.8rem;padding:.45rem .7rem}
+.avatar.photo{object-fit:cover;flex:none}
+.traveler-profile{min-width:0;overflow-wrap:anywhere}
+.traveler-profile input[type=file]{max-width:100%}

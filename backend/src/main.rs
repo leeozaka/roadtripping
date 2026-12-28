@@ -1,15 +1,17 @@
 mod domain;
 mod identity;
+mod profile;
 mod routes;
 mod workspaces;
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
-    http::StatusCode,
+    extract::{Path, Query, State},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use domain::{Action, MoveMode, Trip};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -68,7 +70,38 @@ async fn trip(State(pool): State<PgPool>) -> ApiResult {
         sqlx::query_scalar::<_, DbJson<Trip>>("SELECT data FROM demo_trip WHERE id = 1")
             .fetch_one(&pool)
             .await?;
-    Ok(Json(trip.view()))
+    let mut view = trip.view();
+    view["travelers"] = json!(trip.traveler_profiles(None));
+    Ok(Json(view))
+}
+
+fn photo_response(photo: Option<String>) -> Result<Response, ApiError> {
+    let data = photo
+        .and_then(|photo| STANDARD.decode(photo).ok())
+        .ok_or(ApiError::NotFound)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+async fn demo_photo(
+    State(pool): State<PgPool>,
+    Path(person): Path<u32>,
+) -> Result<Response, ApiError> {
+    let photo = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT data->'profiles'->$1->>'photo' FROM demo_trip WHERE id = 1",
+    )
+    .bind(person.to_string())
+    .fetch_optional(&pool)
+    .await?
+    .flatten();
+    photo_response(photo)
 }
 
 async fn act(State(pool): State<PgPool>, Json(action): Json<Action>) -> ApiResult {
@@ -154,6 +187,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Router::new()
                 .route("/trip", get(trip))
                 .route("/trip/actions", post(act))
+                .route("/trip/travelers/{person}/photo", get(demo_photo))
                 .route("/trip/move-preview", get(preview))
                 .with_state(pool.clone())
         }

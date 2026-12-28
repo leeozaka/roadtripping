@@ -73,7 +73,18 @@ try {
       if (action === 'add_stop' && fields.saved_place) payload.saved_place = Number(fields.saved_place);
       if (action === 'add_stop' && !fields.saved_place) delete payload.saved_place;
       if (action === 'set_hotel') payload.place = fields.place ? Number(fields.place) : null;
-      if (action === 'add_person') payload.permission = fields.permission === 'yes';
+      let uploadTooLarge = false;
+      if (action === 'add_person' || action === 'update_profile') {
+        payload.permission = fields.permission === 'yes';
+        payload.remove_photo = fields.remove_photo === 'yes';
+        delete payload.photo;
+        if (action === 'update_profile') payload.id = Number(fields.id);
+        const photo = form.get('photo');
+        if (photo instanceof File && photo.size > 0) {
+          uploadTooLarge = photo.size > 1_048_576;
+          if (!uploadTooLarge) payload.photo = Buffer.from(await photo.arrayBuffer()).toString('base64');
+        }
+      }
       if (action === 'move') payload.id = Number(fields.id);
       if (action === 'record_repayment') {
         payload.from = Number(fields.from);
@@ -103,13 +114,17 @@ try {
             .map(([key, value]) => [key.slice(6), value]));
         }
       }
-      const response = await call(tripEndpoint + '/actions', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (response.ok) return Astro.redirect(workspaceUrl(active), 303);
-      const error = await response.json().catch(() => null);
-      message = error?.error ?? 'Check the submitted values and try again.';
+      if (uploadTooLarge) {
+        message = 'Choose a photo no larger than 1 MB.';
+      } else {
+        const response = await call(tripEndpoint + '/actions', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (response.ok) return Astro.redirect(workspaceUrl(active), 303);
+        const error = await response.json().catch(() => null);
+        message = error?.error ?? 'Check the submitted values and try again.';
+      }
     }
   }
   if (authenticated && !tripId) {
@@ -158,6 +173,11 @@ const routeDays = Object.entries(trip?.routes.days ?? {}) as [string, any][];
 const selectedDate = Astro.url.searchParams.get('day') ?? '';
 const selectedRoute = routeDays.find(([day]) => day === selectedDate)?.[1];
 const visibleRoutes = selectedRoute ? [[selectedDate, selectedRoute]] : routeDays;
+function photoUrl(person: number) {
+  const params = new URLSearchParams({ person: String(person) });
+  if (tripId) params.set('trip', tripId);
+  return `/traveler-photo?${params}`;
+}
 const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
 ---
 
@@ -474,13 +494,42 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
 
     {trip && active === 'travelers' && <div class="content-grid">
       <section><div class="section-head"><h2>Travelers</h2></div>
-        <div class="panel list">{trip.people.map(name => <article class="traveler"><span class="avatar" aria-hidden="true">{name.slice(0, 1)}</span><strong>{name}</strong></article>)}</div>
+        <div class="panel list">
+          {trip.travelers.map(traveler => <article class="traveler">
+            {traveler.has_photo
+              ? <img class="avatar photo" src={photoUrl(traveler.id)} alt="" width="32" height="32" loading="lazy" />
+              : <span class="avatar" aria-hidden="true">{traveler.name.slice(0, 1)}</span>}
+            <div class="traveler-profile">
+              <strong>{traveler.name}</strong>
+              {traveler.age !== null && <p class="muted">Age {traveler.age}</p>}
+              {traveler.editable && <details>
+                <summary>Edit profile</summary>
+                <form method="post" enctype="multipart/form-data" class="fields">
+                  <input type="hidden" name="action" value="update_profile" />
+                  <input type="hidden" name="id" value={traveler.id} />
+                  <label>Name<input name="name" maxlength="160" value={traveler.name} required /></label>
+                  <label>Age (optional)<input name="age" inputmode="numeric" type="number" min="0" max="125" step="1" value={traveler.age ?? ''} /></label>
+                  <label>Photo (optional)<input name="photo" type="file" accept="image/jpeg,image/png" /></label>
+                  {traveler.has_photo && <label class="check"><input type="checkbox" name="remove_photo" value="yes" />Remove photo</label>}
+                  <p class="muted">Visible to everyone on this trip. JPEG or PNG, up to 1 MB.</p>
+                  {secureWorkspace && traveler.id !== trip.viewer.person_id && <label class="check">
+                    <input type="checkbox" name="permission" value="yes" required />This companion agreed to share these details with the trip.
+                  </label>}
+                  <button>Save profile</button>
+                </form>
+              </details>}
+            </div>
+          </article>)}
+        </div>
       </section>
       <section class="panel sidebar-panel"><h2>Add a companion</h2>
-        <form method="post" class="fields"><input type="hidden" name="action" value="add_person" />
+        <form method="post" enctype="multipart/form-data" class="fields"><input type="hidden" name="action" value="add_person" />
           <label>Name<input name="name" maxlength="160" required /></label>
+          <label>Age (optional)<input name="age" inputmode="numeric" type="number" min="0" max="125" step="1" /></label>
+          <label>Photo (optional)<input name="photo" type="file" accept="image/jpeg,image/png" /></label>
+          <p class="muted">Visible to everyone on this trip. JPEG or PNG, up to 1 MB.</p>
           {secureWorkspace && <label class="check"><input type="checkbox" name="permission" value="yes" required />
-            This companion agreed to share their name with everyone on this trip.
+            This companion agreed to share these details with the trip.
           </label>}
           <button>Add companion</button>
         </form>
