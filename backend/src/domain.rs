@@ -16,6 +16,10 @@ pub struct Trip {
     #[serde(default)]
     companion_permissions: BTreeMap<usize, DateTime<Utc>>,
     pub stops: Vec<Stop>,
+    #[serde(default)]
+    pub places: Vec<SavedPlace>,
+    #[serde(default)]
+    pub hotel: Option<usize>,
     pub bills: Vec<Bill>,
     #[serde(default)]
     pub shopping: Vec<ShoppingItem>,
@@ -43,6 +47,31 @@ pub struct Stop {
     pub return_to_hotel: bool,
     #[serde(default)]
     pub pin: Option<Pin>,
+    #[serde(default)]
+    pub saved_place_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SavedPlace {
+    pub title: String,
+    pub address: String,
+    pub kind: PlaceKind,
+    pub pin: Option<Pin>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceKind {
+    Home,
+    Hotel,
+    Food,
+    Other,
+}
+
+impl PlaceKind {
+    pub fn is_lodging(self) -> bool {
+        matches!(self, Self::Home | Self::Hotel)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,9 +124,21 @@ pub enum Action {
         #[serde(default)]
         permission: bool,
     },
+    SavePlace {
+        title: String,
+        address: String,
+        kind: PlaceKind,
+        latitude: Option<String>,
+        longitude: Option<String>,
+    },
+    SetHotel {
+        place: Option<usize>,
+    },
     AddStop {
         title: String,
+        #[serde(default)]
         place: String,
+        saved_place: Option<usize>,
         tag: String,
         timezone: String,
         time: Option<String>,
@@ -192,6 +233,8 @@ impl Trip {
             owner: 0,
             companion_permissions: BTreeMap::new(),
             stops: vec![],
+            places: vec![],
+            hotel: None,
             bills: vec![],
             shopping: vec![],
             repayments: vec![],
@@ -265,9 +308,46 @@ impl Trip {
                 }
                 self.people.push(name);
             }
+            Action::SavePlace {
+                title,
+                address,
+                kind,
+                latitude,
+                longitude,
+            } => {
+                let title = required(title)?;
+                if self
+                    .places
+                    .iter()
+                    .any(|place| place.title.eq_ignore_ascii_case(&title))
+                {
+                    return Err("A saved place already has this name.");
+                }
+                self.places.push(SavedPlace {
+                    title,
+                    address: required(address)?,
+                    kind,
+                    pin: Pin::parse(
+                        latitude.as_deref().unwrap_or(""),
+                        longitude.as_deref().unwrap_or(""),
+                    )?,
+                });
+            }
+            Action::SetHotel { place } => {
+                if place.is_some_and(|id| {
+                    !self
+                        .places
+                        .get(id)
+                        .is_some_and(|place| place.kind.is_lodging())
+                }) {
+                    return Err("Choose a saved hotel or home.");
+                }
+                self.hotel = place;
+            }
             Action::AddStop {
                 title,
                 place,
+                saved_place,
                 tag,
                 timezone,
                 time,
@@ -282,17 +362,29 @@ impl Trip {
                     .filter(|time| !time.is_empty())
                     .map(|time| parse_time(&time, zone))
                     .transpose()?;
+                let (place, pin, saved_place_name) = match saved_place {
+                    Some(id) => {
+                        let saved = self.places.get(id).ok_or("Saved place not found.")?;
+                        (saved.address.clone(), saved.pin, Some(saved.title.clone()))
+                    }
+                    None => (
+                        required(place)?,
+                        Pin::parse(
+                            latitude.as_deref().unwrap_or(""),
+                            longitude.as_deref().unwrap_or(""),
+                        )?,
+                        None,
+                    ),
+                };
                 self.stops.push(Stop {
                     title: required(title)?,
-                    place: required(place)?,
+                    place,
                     tag: required(tag)?,
                     timezone: TzName(timezone),
                     start,
                     return_to_hotel: return_to_hotel.is_some(),
-                    pin: Pin::parse(
-                        latitude.as_deref().unwrap_or(""),
-                        longitude.as_deref().unwrap_or(""),
-                    )?,
+                    pin,
+                    saved_place_name,
                 });
             }
             Action::Move { id, time, mode } => {
@@ -547,8 +639,19 @@ impl Trip {
                 "purchased": item.purchased, "remaining": item.needed - item.purchased})
             })
             .collect::<Vec<_>>();
+        let places = self
+            .places
+            .iter()
+            .enumerate()
+            .map(|(id, place)| {
+                serde_json::json!({"id": id, "place": place, "lodging": place.kind.is_lodging(),
+                "navigation": routes::directions(&place.address, place.pin)})
+            })
+            .collect::<Vec<_>>();
+        let hotel = self.hotel.and_then(|id| self.places.get(id));
         serde_json::json!({"title": self.title, "shopping": shopping, "timezone": self.timezone, "people":self.people,"account_holders":self.account_holders,
-            "days": days, "backlog": backlog, "bills": bills, "debts": debts, "repayments": repayments, "routes": routes::view(&self.stops, Utc::now()),
+            "days": days, "backlog": backlog, "bills": bills, "debts": debts, "repayments": repayments, "routes": routes::view(&self.stops, hotel, Utc::now()),
+            "places": places, "hotel_id": self.hotel,
             "total": money(self.bills.iter().map(|bill| bill.total).sum()),
             "open": money(self.bills.iter().map(|bill| bill.total - bill.shares.values().sum::<i64>()).sum()),
             "move_default": self.move_default,
@@ -673,8 +776,11 @@ pub fn sample() -> Trip {
                 start: time.map(|time| parse_time(time, zone).unwrap()),
                 return_to_hotel: false,
                 pin: None,
+                saved_place_name: None,
             })
             .collect(),
+        places: vec![],
+        hotel: None,
         bills: vec![Bill {
             title: "Road snacks".into(),
             payer: 2,
@@ -947,11 +1053,68 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_stop_reuses_saved_pin_and_returns_to_the_selected_hotel() {
+        let mut trip = sample();
+        trip.stops.clear();
+        for (title, address, kind, latitude, longitude) in [
+            (
+                "Historic center",
+                "Paraty old town",
+                PlaceKind::Other,
+                "-23.2198",
+                "-44.7131",
+            ),
+            (
+                "Pousada",
+                "Jabaquara beach",
+                PlaceKind::Hotel,
+                "-23.2067",
+                "-44.7190",
+            ),
+        ] {
+            trip.apply(Action::SavePlace {
+                title: title.into(),
+                address: address.into(),
+                kind,
+                latitude: Some(latitude.into()),
+                longitude: Some(longitude.into()),
+            })
+            .unwrap();
+        }
+        assert!(trip.apply(Action::SetHotel { place: Some(0) }).is_err());
+        trip.apply(Action::SetHotel { place: Some(1) }).unwrap();
+        trip.apply(Action::AddStop {
+            title: "Afternoon walk".into(),
+            place: String::new(),
+            saved_place: Some(0),
+            tag: "Explore".into(),
+            timezone: "America/Sao_Paulo".into(),
+            time: Some("2027-02-19T14:00".into()),
+            return_to_hotel: Some("on".into()),
+            latitude: None,
+            longitude: None,
+        })
+        .unwrap();
+        assert_eq!(trip.stops[0].place, "Paraty old town");
+        assert_eq!(
+            trip.stops[0].saved_place_name.as_deref(),
+            Some("Historic center")
+        );
+        assert_eq!(trip.stops[0].pin.unwrap().latitude, -23.2198);
+        let view = trip.view();
+        let route = &view["routes"]["days"]["2027-02-19"];
+        assert_eq!(route["return_place"]["title"], "Pousada");
+        assert_eq!(route["sample_km"], 2.8);
+        assert_eq!(route["map"]["features"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
     fn grouping_uses_each_stops_local_date() {
         let mut trip = sample();
         trip.apply(Action::AddStop {
             title: "Late stop".into(),
             place: "Rio Branco, AC".into(),
+            saved_place: None,
             tag: "Explore".into(),
             timezone: "America/Rio_Branco".into(),
             time: Some("2027-02-18T23:45".into()),

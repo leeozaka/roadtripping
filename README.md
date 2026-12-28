@@ -23,13 +23,14 @@ npm test
 
 - Plan timed stops in their local time zones or save unscheduled ideas. Open an address in a navigation service and mark a stop for a return to the hotel.
 - Preview a move for one stop or shift later stops on its original local day. After three matching moves, the demo offers to save the choice. The demo preference is shared with the sample trip pending per-account settings.
+- Save reusable addresses and pins for a trip. Pick a saved hotel or home for stops that include a return.
 - View scheduled pins across all days or filter to a day. Add Brazilian coordinates to new stops and open driving directions for the next stop. Daily distance covers bundled sample legs, with unknown legs called out.
 - Add companions by name. Track whole shopping quantities and check out partial purchases. Record equal or custom bill shares in Brazilian reais. A short allocation leaves a visible open balance and creates debts only for assigned amounts.
 - Persist changes in PostgreSQL. Axum locks the sample trip while applying changes and calculates the itinerary and balances for the Astro server. The API logs database failures as structured warnings.
 
 Repayments reserve the recorded amount while awaiting review. Confirmation reduces the assigned balance. The demo lets you simulate the recipient confirming, or the creator confirming for an unregistered companion.
 
-Remaining milestones include persistent places and live routing, and shared-cache invalidation. The development demo uses one PostgreSQL document for the sample trip.
+Remaining infrastructure work includes shared-cache invalidation. The MVP uses sample routes and documents options for live routing. The development demo uses one PostgreSQL document for the sample trip.
 
 ## Brazil map and routing
 

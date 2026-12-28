@@ -1,4 +1,4 @@
-use crate::domain::{Stop, day, local_time, url_query};
+use crate::domain::{SavedPlace, Stop, day, local_time, url_query};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -67,9 +67,13 @@ pub fn pin(stop: &Stop) -> Option<Pin> {
 }
 
 pub fn navigation(stop: &Stop) -> String {
-    let destination = match pin(stop) {
+    directions(&stop.place, pin(stop))
+}
+
+pub fn directions(address: &str, pin: Option<Pin>) -> String {
+    let destination = match pin {
         Some(pin) => format!("{},{}", pin.latitude, pin.longitude),
-        None => stop.place.clone(),
+        None => address.to_owned(),
     };
     format!(
         "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination={}",
@@ -112,7 +116,7 @@ fn collection(features: Vec<Value>) -> Value {
     json!({"type":"FeatureCollection","features":features})
 }
 
-pub fn view(stops: &[Stop], now: DateTime<Utc>) -> Value {
+pub fn view(stops: &[Stop], saved_hotel: Option<&SavedPlace>, now: DateTime<Utc>) -> Value {
     let mut scheduled: Vec<_> = stops
         .iter()
         .enumerate()
@@ -122,7 +126,8 @@ pub fn view(stops: &[Stop], now: DateTime<Utc>) -> Value {
     let describe = |id, stop: &Stop, start: DateTime<Utc>| {
         json!({
             "id":id,"title":stop.title,"place":stop.place,"tag":stop.tag,
-            "local":local_time(stop,start),"navigation":navigation(stop),"pin":pin(stop)
+            "local":local_time(stop,start),"navigation":navigation(stop),"pin":pin(stop),
+            "return_to_hotel":stop.return_to_hotel,"saved_place_name":stop.saved_place_name
         })
     };
     let next = scheduled
@@ -143,9 +148,15 @@ pub fn view(stops: &[Stop], now: DateTime<Utc>) -> Value {
         let mut sample_meters = 0;
         let mut missing_legs = 0;
         let mut previous = None;
-        let hotel = stops
-            .iter()
-            .find_map(|(_, _, stop)| (stop.tag == "Stay").then(|| pin(stop)).flatten());
+        let hotel = match saved_hotel {
+            Some(place) => Some((place.title.as_str(), place.address.as_str(), place.pin)),
+            None => stops
+                .iter()
+                .find(|(_, _, stop)| stop.tag == "Stay")
+                .map(|(_, _, stop)| (stop.title.as_str(), stop.place.as_str(), pin(stop))),
+        };
+        let hotel_pin = hotel.and_then(|(_, _, pin)| pin);
+        let uses_hotel = stops.iter().any(|(_, _, stop)| stop.return_to_hotel);
         let mut add_leg = |from: Option<Pin>, to: Option<Pin>| match from
             .zip(to)
             .and_then(|(from, to)| sample_leg(from, to))
@@ -166,8 +177,8 @@ pub fn view(stops: &[Stop], now: DateTime<Utc>) -> Value {
             }
             previous = Some(current);
             if stop.return_to_hotel {
-                add_leg(current, hotel);
-                previous = Some(hotel);
+                add_leg(current, hotel_pin);
+                previous = Some(hotel_pin);
             }
         }
 
@@ -182,11 +193,21 @@ pub fn view(stops: &[Stop], now: DateTime<Utc>) -> Value {
                 item
             })
             .collect();
+        let return_place = hotel.filter(|_| uses_hotel).map(|(title, address, point)| {
+            let directions = directions(address, point);
+            if let Some(point) = point
+                && !stops.iter().any(|(_, _, stop)| pin(stop) == Some(point))
+            {
+                features.push(json!({"type":"Feature","properties":{"title":title,"place":address,"tag":"Stay"},
+                    "geometry":{"type":"Point","coordinates":point.coordinates()}}));
+            }
+            json!({"title":title,"address":address,"navigation":directions})
+        });
         overview.extend(features.iter().cloned());
         routes.insert(
             day,
             json!({"stops":entries,"sample_km":(f64::from(sample_meters) / 100.0).round() / 10.0,
-            "missing_legs":missing_legs,"map":collection(features)}),
+            "missing_legs":missing_legs,"return_place":return_place,"map":collection(features)}),
         );
     }
     json!({"next":next,"days":routes,"overview":collection(overview)})
@@ -201,7 +222,7 @@ mod tests {
     fn sample_routes_stay_within_each_local_day_and_list_next_stop() {
         let trip = sample();
         let now = "2027-02-19T12:00:00Z".parse().unwrap();
-        let result = view(&trip.stops, now);
+        let result = view(&trip.stops, None, now);
         assert_eq!(result["next"]["title"], "Coffee in Paraty");
         assert_eq!(result["days"]["2027-02-19"]["sample_km"], 271.8);
         assert_eq!(result["days"]["2027-02-20"]["sample_km"], 0.0);
@@ -214,11 +235,11 @@ mod tests {
         trip.stops[1].return_to_hotel = true;
         let now = Utc::now();
         assert_eq!(
-            view(&trip.stops, now)["days"]["2027-02-19"]["sample_km"],
+            view(&trip.stops, None, now)["days"]["2027-02-19"]["sample_km"],
             271.8
         );
         trip.stops[1].pin = Pin::parse("-23.2", "-44.7").unwrap();
-        let result = view(&trip.stops, now);
+        let result = view(&trip.stops, None, now);
         assert_eq!(result["days"]["2027-02-19"]["missing_legs"], 2);
         assert_eq!(result["days"]["2027-02-19"]["sample_km"], 0.0);
         assert!(Pin::parse("NaN", "-44").is_err());

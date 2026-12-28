@@ -8,7 +8,7 @@ let message = '';
 let changes = [];
 let pending: FormData | undefined;
 let trip;
-const sections = ['itinerary', 'routes', 'expenses', 'travelers', 'settings'];
+const sections = ['itinerary', 'routes', 'places', 'expenses', 'travelers', 'settings'];
 const requestedSection = Astro.url.searchParams.get('view') ?? 'itinerary';
 const active = sections.includes(requestedSection) ? requestedSection : 'itinerary';
 Astro.response.headers.set('Cache-Control', 'no-store');
@@ -70,6 +70,9 @@ try {
       }
     } else {
       const payload: Record<string, unknown> = { action, ...fields };
+      if (action === 'add_stop' && fields.saved_place) payload.saved_place = Number(fields.saved_place);
+      if (action === 'add_stop' && !fields.saved_place) delete payload.saved_place;
+      if (action === 'set_hotel') payload.place = fields.place ? Number(fields.place) : null;
       if (action === 'add_person') payload.permission = fields.permission === 'yes';
       if (action === 'move') payload.id = Number(fields.id);
       if (action === 'record_repayment') {
@@ -142,12 +145,13 @@ try {
   message = 'Trip data is temporarily unavailable. Try again shortly.';
 }
 
-const labels: Record<string, string> = { itinerary: 'Itinerary', routes: 'Routes', expenses: 'Expenses', travelers: 'Travelers', settings: 'Settings' };
-const icons: Record<string, string> = { itinerary: '◷', routes: '⌖', expenses: '◉', travelers: '♧', settings: '⚙' };
+const labels: Record<string, string> = { itinerary: 'Itinerary', routes: 'Routes', places: 'Places', expenses: 'Expenses', travelers: 'Travelers', settings: 'Settings' };
+const icons: Record<string, string> = { itinerary: '◷', routes: '⌖', places: '◈', expenses: '◉', travelers: '♧', settings: '⚙' };
 const dayLabel = (day: string) => new Intl.DateTimeFormat('en', {
   weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC',
 }).format(new Date(day + 'T00:00:00Z'));
 const zones = ['America/Sao_Paulo', 'America/Manaus', 'America/Rio_Branco', 'America/Noronha'];
+const placeKinds = [['other', 'Other'], ['home', 'Home'], ['hotel', 'Hotel'], ['food', 'Food and drink']];
 const tags = ['Drive', 'Food', 'Stay', 'Outdoors', 'Explore'];
 const modes = [['', 'Ask each time'], ['only', 'Move only this stop'], ['shift', 'Shift later stops on the same day']];
 const routeDays = Object.entries(trip?.routes.days ?? {}) as [string, any][];
@@ -245,7 +249,7 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
             <div class="stop-main">
               <span class={`tag tag-${stop.tag.toLowerCase()}`}>{stop.tag}</span>
               <h4>{stop.title}</h4>
-              <a href={navigation} target="_blank" rel="noreferrer">{stop.place} ↗</a>
+              <a href={navigation} target="_blank" rel="noreferrer">{stop.saved_place_name ?? stop.place} ↗</a>
               {stop.return_to_hotel && <p class="muted">Return to the hotel afterward</p>}
               <details><summary>Move stop</summary>
                 <form method="post" class="fields">
@@ -266,7 +270,7 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
             <span class="muted">—</span>
             <div class="stop-main">
               <span class="tag">{stop.tag}</span><h4>{stop.title}</h4>
-              <a href={navigation} target="_blank" rel="noreferrer">{stop.place} ↗</a>
+              <a href={navigation} target="_blank" rel="noreferrer">{stop.saved_place_name ?? stop.place} ↗</a>
               <details><summary>Schedule stop</summary><form method="post" class="fields">
                 <input type="hidden" name="action" value="preview" />
                 <input type="hidden" name="id" value={id} />
@@ -283,8 +287,14 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
         <form method="post" class="fields">
           <input type="hidden" name="action" value="add_stop" />
           <label>Name<input name="title" required maxlength="160" placeholder="Lunch in Paraty" /></label>
-          <label>Place or address<input name="place" required maxlength="160" placeholder="Centro Histórico, Paraty" /></label>
-          <fieldset class="pin-fields"><legend>Map pin (optional)</legend>
+          {trip.places.length > 0 && <label>Saved place<select name="saved_place">
+            <option value="">Enter a new address</option>
+            {trip.places.map(({ id, place }) => <option value={id}>{place.title}</option>)}
+          </select></label>}
+          <label>{trip.places.length > 0 ? 'Address for a new place' : 'Place or address'}
+            <input name="place" required={trip.places.length === 0} maxlength="160" placeholder="Centro Histórico, Paraty" />
+          </label>
+          <fieldset class="pin-fields"><legend>Map pin for a new place (optional)</legend>
             <label>Latitude<input name="latitude" inputmode="decimal" placeholder="-23.2198" /></label>
             <label>Longitude<input name="longitude" inputmode="decimal" placeholder="-44.7131" /></label>
           </fieldset>
@@ -323,10 +333,52 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
             <h4>{stop.title}</h4>
             <a href={stop.navigation} target="_blank" rel="noreferrer">{stop.place} ↗</a>
             {!stop.pin && <p class="muted">Map pin unavailable</p>}
+            {stop.return_to_hotel && <p class="muted">{route.return_place
+              ? <a href={route.return_place.navigation} target="_blank" rel="noreferrer">Return to {route.return_place.title} ↗</a>
+              : 'Return to the hotel afterward'}</p>}
           </div>
         </article>)}
       </section>)}
     </section>}
+
+    {trip && active === 'places' && <div class="content-grid">
+      <section>
+        <div class="section-head"><h2>Saved places</h2></div>
+        <div class="panel list">
+          {trip.places.length ? trip.places.map(({ id, place, navigation }) => <article>
+            <div><h3>{place.title}</h3><p class="muted">{place.address}</p>
+              {id === trip.hotel_id && <p class="muted">Used for return trips</p>}
+            </div>
+            <a href={navigation} target="_blank" rel="noreferrer">Directions ↗</a>
+          </article>) : <p>Save places you plan to visit again.</p>}
+        </div>
+        {trip.places.some(item => item.lodging) && <section class="panel settings">
+          <h2>Return destination</h2>
+          <form method="post" class="fields">
+            <input type="hidden" name="action" value="set_hotel" />
+            <label>Hotel or home for planned returns<select name="place">
+              <option value="">Use the day's lodging stop</option>
+              {trip.places.filter(item => item.lodging).map(({ id, place }) => <option value={id} selected={trip.hotel_id === id}>{place.title}</option>)}
+            </select></label>
+            <button>Save return destination</button>
+          </form>
+        </section>}
+      </section>
+      <section class="panel sidebar-panel">
+        <h2>Save a place</h2>
+        <form method="post" class="fields">
+          <input type="hidden" name="action" value="save_place" />
+          <label>Name<input name="title" maxlength="160" required placeholder="Pousada in Jabaquara" /></label>
+          <label>Address<input name="address" maxlength="160" required placeholder="Street, city, state" /></label>
+          <label>Type<select name="kind">{placeKinds.map(([value, label]) => <option value={value}>{label}</option>)}</select></label>
+          <fieldset class="pin-fields"><legend>Map pin (optional)</legend>
+            <label>Latitude<input name="latitude" inputmode="decimal" placeholder="-23.2067" /></label>
+            <label>Longitude<input name="longitude" inputmode="decimal" placeholder="-44.7190" /></label>
+          </fieldset>
+          <button>Save place</button>
+        </form>
+      </section>
+    </div>}
 
     {trip && active === 'expenses' && <div class="content-grid">
       <section>
