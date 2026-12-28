@@ -87,3 +87,5 @@ legend{font-size:.83rem;font-weight:650}
 .route-marker[data-category="Explore"]{background:#6c5931}
 .maplibregl-popup-content{color:#20352e;padding-right:1.4rem}
 .maplibregl-popup-close-button{width:auto;height:auto;padding:0 .25rem;color:#20352e;background:transparent}
+.account-actions{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.account-actions button{font-size:.8rem;padding:.45rem .7rem}

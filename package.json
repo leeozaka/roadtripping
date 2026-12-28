@@ -15,7 +15,8 @@
   "dependencies": {
     "@astrojs/node": "^11.2.2",
     "astro": "^7.5.3",
-    "maplibre-gl": "^6.23.1"
+    "maplibre-gl": "^6.23.1",
+    "openid-client": "^6.9.1"
   },
   "private": true
 }

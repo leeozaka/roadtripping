@@ -29,10 +29,28 @@ npm test
 
 Repayments reserve the recorded amount while awaiting review. Confirmation reduces the assigned balance. The demo lets you simulate the recipient confirming, or the creator confirming for an unregistered companion.
 
-The next release milestones include Keycloak and per-trip access, account consent and deletion, persistent places and live routing, authenticated repayment review, shared-cache invalidation, and OpenTelemetry alert delivery. The development demo uses one PostgreSQL document for the sample trip.
+Remaining milestones include account consent and deletion, persistent places and live routing, shared-cache invalidation, and OpenTelemetry alert delivery. The development demo uses one PostgreSQL document for the sample trip.
 
 ## Brazil map and routing
 
 The app renders a bundled [Natural Earth 1:50m country boundary](https://www.naturalearthdata.com/about/terms-of-use/) using MapLibre. The public-domain boundary was extracted from [world-atlas countries-50m](https://github.com/topojson/world-atlas). The map works without a tile server.
 
 The Costa Verde fixture was generated with the [FOSSGIS OSRM driving service](https://routing.openstreetmap.de/) using [OpenStreetMap data](https://www.openstreetmap.org/copyright). The two example legs are about 269 km from São Paulo to central Paraty and 2.8 km from central Paraty to Jabaquara. The app serves the fixture locally and makes no live routing calls. Production routing would require a provider or a hosted OSRM Brazil extract, with separate hosting and map-data costs.
+
+## Run with Keycloak
+
+Create a Keycloak realm and a confidential OpenID Connect client with Standard Flow enabled, PKCE S256 required, and the `email` client scope available. Disable direct access grants and service accounts. Set the client's valid redirect URI to the exact application origin followed by `/auth/callback`. For invitations, Keycloak accounts need verified email addresses.
+
+Set these environment variables for both processes, using a dedicated PostgreSQL database for the real workspace.
+
+| Variable | Value |
+| --- | --- |
+| `KEYCLOAK_ISSUER` | Realm issuer, for example `https://identity.example.org/realms/roadtripping` |
+| `KEYCLOAK_CLIENT_ID` | Confidential client's ID |
+| `KEYCLOAK_CLIENT_SECRET` | Client secret from Keycloak |
+| `ROADTRIPPING_PUBLIC_ORIGIN` | Exact browser origin, for example `https://trips.example.org` |
+| `DATABASE_URL` | PostgreSQL connection string for the Rust API |
+
+Run `backend/target/debug/roadtripping-api` and `npm start` in separate processes. For local development, set the issuer and public origin to HTTP URLs on `127.0.0.1` with their respective ports. The web server connects to the API at `http://127.0.0.1:4100` by default. For a reverse proxy, preserve the public request origin and run the API on the same host. Use a private, writable Astro session directory on the web host.
+
+Signed-in travelers can create trips. The creator can invite by verified Keycloak email, and invited travelers accept from My trips. Invitations expire after seven days and appear in the app. Per-trip membership controls reads and writes. Repayment reviews use the signed-in traveler, and move preferences are private to each member of the trip. Sessions currently end when the Keycloak access token expires, or when a traveler signs out of Roadtripping.

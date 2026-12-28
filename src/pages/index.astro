@@ -1,6 +1,7 @@
 ---
 import RouteMap from '../components/RouteMap.astro';
 import { api } from '../lib/api';
+import { authEnabled, tokenFor } from '../lib/session';
 import '../styles.css';
 
 let message = '';
@@ -12,15 +13,53 @@ const requestedSection = Astro.url.searchParams.get('view') ?? 'itinerary';
 const active = sections.includes(requestedSection) ? requestedSection : 'itinerary';
 Astro.response.headers.set('Cache-Control', 'no-store');
 
+const secureWorkspace = authEnabled();
+const accessToken = secureWorkspace ? await tokenFor(Astro.session) : undefined;
+const authenticated = Boolean(accessToken);
+const requestedTrip = Astro.url.searchParams.get('trip') ?? '';
+const tripId = authenticated && /^[1-9]\d*$/.test(requestedTrip) ? requestedTrip : '';
+const tripEndpoint = !secureWorkspace ? '/trip' : tripId ? `/workspaces/${tripId}` : undefined;
+const call = (path: string, options?: RequestInit) => api(path, options, accessToken);
+type TripSummary = { id: number; title: string };
+let trips: TripSummary[] = [];
+let invitations: TripSummary[] = [];
+function workspaceUrl(view: string, day?: string) {
+  const query = new URLSearchParams({ view });
+  if (tripId) query.set('trip', tripId);
+  if (day) query.set('day', day);
+  return `/?${query}`;
+}
+
 try {
-  if (Astro.request.method === 'POST') {
+  if ((authenticated || !secureWorkspace) && Astro.request.method === 'POST') {
     const form = await Astro.request.formData();
     const { action, ...fields } = Object.fromEntries(form);
-    if (action === 'preview') {
+    if (secureWorkspace && (action === 'create_trip' || action === 'join_trip' || action === 'invite')) {
+      const targetId = String(fields.trip_id ?? tripId);
+      const target = action === 'create_trip' ? '/workspaces'
+        : /^[1-9]\d*$/.test(targetId)
+          ? `/workspaces/${targetId}/${action === 'invite' ? 'invitations' : 'join'}` : undefined;
+      if (target) {
+        const response = await call(target, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields),
+        });
+        const result = await response.json().catch(() => null);
+        if (response.ok && action !== 'invite') return Astro.redirect(`/?trip=${result.id}`, 303);
+        if (response.status === 401) {
+          Astro.session?.destroy();
+          return Astro.redirect('/', 303);
+        }
+        message = response.ok ? 'Invitation saved. The traveler can accept it after signing in.' : result?.error ?? 'Unable to save the change.';
+      } else {
+        message = 'Choose an available trip.';
+      }
+    } else if (!tripEndpoint) {
+      message = 'Choose a trip first.';
+    } else if (action === 'preview') {
       const query = new URLSearchParams({
         id: String(fields.id), time: String(fields.time), mode: String(fields.mode),
       });
-      const response = await api('/trip/move-preview?' + query);
+      const response = await call(tripEndpoint + '/move-preview?' + query);
       const data = await response.json();
       if (response.ok) {
         changes = data;
@@ -37,7 +76,7 @@ try {
       }
       if (action === 'review_repayment') {
         payload.id = Number(fields.id);
-        payload.reviewer = Number(fields.reviewer);
+        if (!secureWorkspace) payload.reviewer = Number(fields.reviewer);
         payload.confirm = fields.confirm === 'yes';
       }
       if (action === 'move_default') payload.mode = fields.mode || null;
@@ -59,18 +98,38 @@ try {
             .map(([key, value]) => [key.slice(6), value]));
         }
       }
-      const response = await api('/trip/actions', {
+      const response = await call(tripEndpoint + '/actions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (response.ok) return Astro.redirect(`/?view=${active}`, 303);
+      if (response.ok) return Astro.redirect(workspaceUrl(active), 303);
       const error = await response.json().catch(() => null);
       message = error?.error ?? 'Check the submitted values and try again.';
     }
   }
-  const response = await api('/trip');
-  if (!response.ok) throw new Error('Trip unavailable');
-  trip = await response.json();
+  if (authenticated && !tripId) {
+    const response = await call('/workspaces');
+    if (response.status === 401) {
+      Astro.session?.destroy();
+      return Astro.redirect('/', 303);
+    }
+    if (!response.ok) throw new Error('Workspaces unavailable');
+    ({ trips, invitations } = await response.json());
+  }
+  if (tripEndpoint) {
+    const response = await call(tripEndpoint);
+    if (response.status === 401 && secureWorkspace) {
+      Astro.session?.destroy();
+      return Astro.redirect('/', 303);
+    }
+    if (response.status === 404 && secureWorkspace) {
+      Astro.response.status = 404;
+      message = 'This trip is unavailable.';
+    } else {
+      if (!response.ok) throw new Error('Trip unavailable');
+      trip = await response.json();
+    }
+  }
 } catch {
   Astro.response.status = 503;
   message = 'Trip data is temporarily unavailable. Try again shortly.';
@@ -102,12 +161,13 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
 <body>
   <aside class="sidebar">
     <a class="brand" href="/" aria-label="Roadtripping home"><span class="brand-icon">↗</span> Roadtripping</a>
-    <nav aria-label="Trip workspace">
-      {sections.map(section => <a href={`/?view=${section}`} aria-current={active === section ? 'page' : undefined}>
+    {trip && <nav aria-label="Trip workspace">
+      {sections.map(section => <a href={workspaceUrl(section)} aria-current={active === section ? 'page' : undefined}>
         <span aria-hidden="true">{icons[section]}</span>{labels[section]}
       </a>)}
-    </nav>
-    <div class="trip-note"><span class="dot"></span> Demo workspace</div>
+    </nav>}
+    {!secureWorkspace && <div class="trip-note"><span class="dot"></span> Demo workspace</div>}
+    {authenticated && <div class="trip-note account-actions"><a href="/">My trips</a><form action="/auth/logout" method="post"><button>Sign out</button></form></div>}
   </aside>
 
   <main>
@@ -117,7 +177,38 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
       {trip && <div class="hero-details"><span>{trip.people.length} travelers</span><span>{days.length} planned days</span></div>}
     </header>
 
-    {message && <p class="notice" role="alert">{message}</p>}
+    {message && <p class="notice" role="status">{message}</p>}
+    {secureWorkspace && !authenticated && <section class="panel settings">
+      <h2>Sign in to Roadtripping</h2>
+      <p><a href="/auth/login">Continue with Keycloak</a></p>
+    </section>}
+    {authenticated && !tripId && <div class="content-grid">
+      <section>
+        <div class="section-head"><h2>My trips</h2></div>
+        <div class="panel list">
+          {trips.length ? trips.map(item => <article><a href={`/?trip=${item.id}`}>{item.title}</a></article>) : <p>No trips yet.</p>}
+        </div>
+        {invitations.length > 0 && <h2 class="subsection">Invitations</h2>}
+        {invitations.map(item => <section class="panel">
+          <h3>{item.title}</h3>
+          <form method="post" class="fields">
+            <input type="hidden" name="action" value="join_trip" />
+            <input type="hidden" name="trip_id" value={item.id} />
+            <label>Your trip display name<input name="name" required maxlength="160" /></label>
+            <button>Accept invitation</button>
+          </form>
+        </section>)}
+      </section>
+      <section class="panel sidebar-panel">
+        <h2>Create a trip</h2>
+        <form method="post" class="fields">
+          <input type="hidden" name="action" value="create_trip" />
+          <label>Trip name<input name="title" required maxlength="160" /></label>
+          <label>Your trip display name<input name="name" required maxlength="160" /></label>
+          <button>Create trip</button>
+        </form>
+      </section>
+    </div>}
     {trip && active === 'itinerary' && <div class="content-grid">
       <section>
         <div class="section-head"><h2>Itinerary</h2><span class="muted">Local time at each stop</span></div>
@@ -127,7 +218,7 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
           <form method="post" class="actions">
             <input type="hidden" name="action" value="move" />
             {['id', 'time', 'mode'].map(key => <input type="hidden" name={key} value={String(pending?.get(key))} />)}
-            <button>Confirm move</button><a href="/">Cancel</a>
+            <button>Confirm move</button><a href={workspaceUrl("itinerary")}>Cancel</a>
           </form>
         </section>}
         {trip.suggested_default && <form class="panel preview" method="post">
@@ -204,8 +295,8 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
         <a href={trip.routes.next.navigation} target="_blank" rel="noreferrer">Get directions ↗</a>
       </div>}
       <nav class="route-tabs" aria-label="Route dates">
-        <a href="/?view=routes" aria-current={!selectedRoute ? 'page' : undefined}>All days</a>
-        {routeDays.map(([day]) => <a href={`/?view=routes&day=${day}`} aria-current={day === selectedDate ? 'page' : undefined}>{dayLabel(day)}</a>)}
+        <a href={workspaceUrl("routes")} aria-current={!selectedRoute ? 'page' : undefined}>All days</a>
+        {routeDays.map(([day]) => <a href={workspaceUrl("routes", day)} aria-current={day === selectedDate ? 'page' : undefined}>{dayLabel(day)}</a>)}
       </nav>
       <RouteMap features={selectedRoute?.map ?? trip.routes.overview} />
       <p class="map-credit">Boundary data from Natural Earth. Sample routes generated with OSRM using © OpenStreetMap contributors.</p>
@@ -254,7 +345,7 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
         <div class="panel list">
           {trip.debts.length ? trip.debts.map(debt => <article>
             <div><strong>{debt.from} owes {debt.to}</strong>
-              {debt.can_record && <details><summary>Record repayment</summary>
+              {debt.can_record && (!trip.viewer || debt.from_id === trip.viewer.person_id || (trip.viewer.creator && !trip.account_holders.includes(debt.from_id))) && <details><summary>Record repayment</summary>
                 <form method="post" class="fields">
                   <input type="hidden" name="action" value="record_repayment" />
                   <input type="hidden" name="from" value={debt.from_id} />
@@ -274,17 +365,18 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
               <div><h3>{item.from} paid {item.to}</h3>
                 {item.status === 'pending' ? <>
                   <p class="muted">Waiting for {item.reviewer} to confirm</p>
-                  <details><summary>Review as {item.reviewer} in demo</summary>
+                  {(!trip.viewer || item.reviewer_id === trip.viewer.person_id) && <details>
+                    <summary>{trip.viewer ? 'Review repayment' : `Review as ${item.reviewer} in demo`}</summary>
                     <form method="post" class="fields">
                       <input type="hidden" name="action" value="review_repayment" />
                       <input type="hidden" name="id" value={item.id} />
-                      <input type="hidden" name="reviewer" value={item.reviewer_id} />
+                      {!trip.viewer && <input type="hidden" name="reviewer" value={item.reviewer_id} />}
                       <div class="actions">
                         <button name="confirm" value="yes">Confirm</button>
                         <button name="confirm" value="no">Decline</button>
                       </div>
                     </form>
-                  </details>
+                  </details>}
                 </> : <p class="muted">{item.status === 'confirmed' ? 'Confirmed' : 'Declined'}</p>}
               </div>
               <strong>{item.amount}</strong>
@@ -326,6 +418,14 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
           <label>Name<input name="name" maxlength="160" required /></label><button>Add companion</button>
         </form>
       </section>
+      {trip.viewer?.creator && <section class="panel sidebar-panel">
+        <h2>Invite a traveler</h2>
+        <form method="post" class="fields">
+          <input type="hidden" name="action" value="invite" />
+          <label>Keycloak email<input name="email" type="email" required maxlength="254" /></label>
+          <button>Create invitation</button>
+        </form>
+      </section>}
     </div>}
 
     {trip && active === 'settings' && <section class="panel settings">

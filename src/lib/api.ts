@@ -1,6 +1,9 @@
-export function api(path: string, options?: RequestInit) {
+export function api(path: string, options?: RequestInit, accessToken?: string) {
+  const headers = new Headers(options?.headers);
+  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
   return fetch(`${process.env.ROADTRIPPING_API ?? 'http://127.0.0.1:4100'}${path}`, {
     ...options,
-    signal: AbortSignal.timeout(5000),
+    headers,
+    signal: AbortSignal.timeout(10000),
   });
 }

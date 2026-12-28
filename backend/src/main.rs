@@ -1,5 +1,7 @@
 mod domain;
+mod identity;
 mod routes;
+mod workspaces;
 
 use axum::{
     Json, Router,
@@ -17,6 +19,9 @@ type ApiResult = Result<Json<Value>, ApiError>;
 
 enum ApiError {
     Invalid(&'static str),
+    Unauthorized,
+    NotFound,
+    IdentityUnavailable,
     Database(sqlx::Error),
 }
 
@@ -30,6 +35,15 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::Invalid(message) => (StatusCode::UNPROCESSABLE_ENTITY, message),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "Sign in again to continue."),
+            Self::NotFound => (StatusCode::NOT_FOUND, "This trip is unavailable."),
+            Self::IdentityUnavailable => {
+                tracing::warn!(kind = "identity", "Keycloak request failed");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Sign-in service is temporarily unavailable.",
+                )
+            }
             Self::Database(error) => {
                 tracing::warn!(kind = "database", error = %error, "Trip request failed");
                 (
@@ -95,22 +109,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max_connections(5)
         .connect(&std::env::var("DATABASE_URL")?)
         .await?;
-    sqlx::query("CREATE TABLE IF NOT EXISTS demo_trip (id integer PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)")
-        .execute(&pool).await?;
-    sqlx::query("INSERT INTO demo_trip (id, data) VALUES (1, $1) ON CONFLICT DO NOTHING")
-        .bind(DbJson(domain::sample()))
-        .execute(&pool)
-        .await?;
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/trip", get(trip))
-        .route("/trip/actions", post(act))
-        .route("/trip/move-preview", get(preview))
-        .with_state(pool);
+    let keycloak = identity::Keycloak::from_env()?;
+    let app = match keycloak {
+        Some(keycloak) => workspaces::router(pool.clone(), keycloak).await?,
+        None => {
+            sqlx::query("CREATE TABLE IF NOT EXISTS demo_trip (id integer PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)")
+                .execute(&pool).await?;
+            sqlx::query("INSERT INTO demo_trip (id, data) VALUES (1, $1) ON CONFLICT DO NOTHING")
+                .bind(DbJson(domain::sample())).execute(&pool).await?;
+            Router::new()
+                .route("/trip", get(trip))
+                .route("/trip/actions", post(act))
+                .route("/trip/move-preview", get(preview))
+                .with_state(pool.clone())
+        }
+    }.merge(Router::new().route("/health", get(health)).with_state(pool));
     let port =
         std::env::var("ROADTRIPPING_API_PORT").map_or(Ok(4100), |port| port.parse::<u16>())?;
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
-    tracing::info!(address = %listener.local_addr()?, "Roadtripping demo API listening");
+    tracing::info!(address = %listener.local_addr()?, "Roadtripping API listening");
     axum::serve(listener, app).await?;
     Ok(())
 }

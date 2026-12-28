@@ -9,6 +9,8 @@ pub struct Trip {
     pub title: String,
     pub timezone: TzName,
     pub people: Vec<String>,
+    #[serde(default = "demo_account_holders")]
+    pub account_holders: BTreeSet<usize>,
     pub stops: Vec<Stop>,
     pub bills: Vec<Bill>,
     #[serde(default)]
@@ -56,7 +58,9 @@ pub struct Bill {
 
 // Account roles are fixture data until the demo uses authenticated trip members.
 const DEMO_CREATOR: usize = 0;
-const DEMO_ACCOUNT_HOLDERS: &[usize] = &[0, 2];
+fn demo_account_holders() -> BTreeSet<usize> {
+    BTreeSet::from([0, 2])
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Repayment {
@@ -112,7 +116,7 @@ pub enum Action {
     },
     ReviewRepayment {
         id: usize,
-        reviewer: usize,
+        reviewer: Option<usize>,
         confirm: bool,
     },
     AddShoppingItem {
@@ -130,7 +134,7 @@ pub enum Action {
     },
 }
 
-fn required(value: String) -> Result<String, &'static str> {
+pub(crate) fn required(value: String) -> Result<String, &'static str> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > 160 {
         return Err("Enter text between 1 and 160 characters.");
@@ -175,6 +179,58 @@ fn cents(value: &str) -> Result<i64, &'static str> {
 }
 
 impl Trip {
+    pub fn new(title: String, creator: String) -> Result<Self, &'static str> {
+        Ok(Self {
+            title: required(title)?,
+            timezone: TzName("America/Sao_Paulo".into()),
+            people: vec![required(creator)?],
+            account_holders: BTreeSet::from([0]),
+            stops: vec![],
+            bills: vec![],
+            shopping: vec![],
+            repayments: vec![],
+            last_move: None,
+            consecutive_moves: 0,
+            move_default: None,
+        })
+    }
+
+    pub fn add_account_holder(&mut self, name: String) -> Result<usize, &'static str> {
+        let name = required(name)?;
+        let person = match self.people.iter().position(|existing| *existing == name) {
+            Some(id) if self.account_holders.contains(&id) => {
+                return Err("Choose a different trip display name.");
+            }
+            Some(_) => return Err("Choose a name different from an existing companion."),
+            None => {
+                let id = self.people.len();
+                self.people.push(name);
+                id
+            }
+        };
+        self.account_holders.insert(person);
+        Ok(person)
+    }
+
+    pub fn apply_as(&mut self, action: Action, person: usize) -> Result<(), &'static str> {
+        match action {
+            Action::ReviewRepayment { id, confirm, .. } => self.apply(Action::ReviewRepayment {
+                id,
+                confirm,
+                reviewer: Some(person),
+            }),
+            Action::RecordRepayment { from, .. }
+                if from != person
+                    && (person != DEMO_CREATOR || self.account_holders.contains(&from)) =>
+            {
+                Err(
+                    "Only the sender or the creator acting for a companion can record this repayment.",
+                )
+            }
+            action => self.apply(action),
+        }
+    }
+
     pub fn apply(&mut self, action: Action) -> Result<(), &'static str> {
         match action {
             Action::AddPerson { name } => {
@@ -266,7 +322,7 @@ impl Trip {
                 confirm,
             } => {
                 let repayment = self.repayments.get_mut(id).ok_or("Repayment not found.")?;
-                if reviewer != repayment.reviewer() {
+                if reviewer != Some(repayment.reviewer(&self.account_holders)) {
                     return Err(
                         "Only the recipient or their designated trip creator can review this repayment.",
                     );
@@ -452,7 +508,7 @@ impl Trip {
                 "from_id": from, "to_id": to, "can_record": amount > pending})
         }).collect::<Vec<_>>();
         let repayments = self.repayments.iter().enumerate().map(|(id, item)| {
-            let reviewer = item.reviewer();
+            let reviewer = item.reviewer(&self.account_holders);
             serde_json::json!({"id": id, "from": self.people[item.from], "to": self.people[item.to],
                 "amount": money(item.amount), "status": item.status,
                 "reviewer_id": reviewer, "reviewer": self.people[reviewer]})
@@ -466,7 +522,7 @@ impl Trip {
                 "purchased": item.purchased, "remaining": item.needed - item.purchased})
             })
             .collect::<Vec<_>>();
-        serde_json::json!({"title": self.title, "shopping": shopping, "timezone": self.timezone, "people":self.people,
+        serde_json::json!({"title": self.title, "shopping": shopping, "timezone": self.timezone, "people":self.people,"account_holders":self.account_holders,
             "days": days, "backlog": backlog, "bills": bills, "debts": debts, "repayments": repayments, "routes": routes::view(&self.stops, Utc::now()),
             "total": money(self.bills.iter().map(|bill| bill.total).sum()),
             "open": money(self.bills.iter().map(|bill| bill.total - bill.shares.values().sum::<i64>()).sum()),
@@ -476,8 +532,8 @@ impl Trip {
 }
 
 impl Repayment {
-    fn reviewer(&self) -> usize {
-        if DEMO_ACCOUNT_HOLDERS.contains(&self.to) {
+    fn reviewer(&self, account_holders: &BTreeSet<usize>) -> usize {
+        if account_holders.contains(&self.to) {
             self.to
         } else {
             DEMO_CREATOR
@@ -575,6 +631,7 @@ pub fn sample() -> Trip {
     Trip {
         title: "Costa Verde road trip".into(),
         timezone: TzName(zone.to_string()),
+        account_holders: demo_account_holders(),
         people: ["Bia", "Caio", "Luiza"]
             .into_iter()
             .map(str::to_owned)
@@ -695,14 +752,14 @@ mod tests {
         assert!(
             trip.apply(Action::ReviewRepayment {
                 id: 0,
-                reviewer: 1,
+                reviewer: Some(1),
                 confirm: true
             })
             .is_err()
         );
         let confirm = || Action::ReviewRepayment {
             id: 0,
-            reviewer: 2,
+            reviewer: Some(2),
             confirm: true,
         };
         trip.apply(confirm()).unwrap();
@@ -732,14 +789,14 @@ mod tests {
         assert!(
             trip.apply(Action::ReviewRepayment {
                 id: 0,
-                reviewer: 1,
+                reviewer: Some(1),
                 confirm: true
             })
             .is_err()
         );
         trip.apply(Action::ReviewRepayment {
             id: 0,
-            reviewer: 0,
+            reviewer: Some(0),
             confirm: false,
         })
         .unwrap();
@@ -747,11 +804,54 @@ mod tests {
         trip.apply(record()).unwrap();
         trip.apply(Action::ReviewRepayment {
             id: 1,
-            reviewer: 0,
+            reviewer: Some(0),
             confirm: true,
         })
         .unwrap();
         assert!(!trip.balances().contains_key(&(0, 1)));
+    }
+
+    #[test]
+    fn authentication_overrides_any_submitted_reviewer() {
+        let mut trip = sample();
+        trip.apply_as(
+            Action::RecordRepayment {
+                from: 0,
+                to: 2,
+                amount: "12".into(),
+            },
+            0,
+        )
+        .unwrap();
+        let forged = || Action::ReviewRepayment {
+            id: 0,
+            reviewer: Some(2),
+            confirm: true,
+        };
+        assert!(trip.apply_as(forged(), 0).is_err());
+        assert!(trip.apply_as(forged(), 1).is_err());
+        assert_eq!(trip.balances()[&(0, 2)], 2000);
+        trip.apply_as(
+            Action::ReviewRepayment {
+                id: 0,
+                reviewer: None,
+                confirm: true,
+            },
+            2,
+        )
+        .unwrap();
+        assert_eq!(trip.balances()[&(0, 2)], 800);
+        assert!(
+            trip.apply_as(
+                Action::RecordRepayment {
+                    from: 0,
+                    to: 2,
+                    amount: "5".into()
+                },
+                2
+            )
+            .is_err()
+        );
     }
 
     #[test]
