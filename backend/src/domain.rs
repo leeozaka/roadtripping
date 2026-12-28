@@ -11,6 +11,10 @@ pub struct Trip {
     pub people: Vec<String>,
     #[serde(default = "demo_account_holders")]
     pub account_holders: BTreeSet<usize>,
+    #[serde(default)]
+    pub owner: usize,
+    #[serde(default)]
+    companion_permissions: BTreeMap<usize, DateTime<Utc>>,
     pub stops: Vec<Stop>,
     pub bills: Vec<Bill>,
     #[serde(default)]
@@ -56,8 +60,6 @@ pub struct Bill {
     pub shares: BTreeMap<usize, i64>,
 }
 
-// Account roles are fixture data until the demo uses authenticated trip members.
-const DEMO_CREATOR: usize = 0;
 fn demo_account_holders() -> BTreeSet<usize> {
     BTreeSet::from([0, 2])
 }
@@ -90,6 +92,8 @@ pub enum MoveMode {
 pub enum Action {
     AddPerson {
         name: String,
+        #[serde(default)]
+        permission: bool,
     },
     AddStop {
         title: String,
@@ -185,6 +189,8 @@ impl Trip {
             timezone: TzName("America/Sao_Paulo".into()),
             people: vec![required(creator)?],
             account_holders: BTreeSet::from([0]),
+            owner: 0,
+            companion_permissions: BTreeMap::new(),
             stops: vec![],
             bills: vec![],
             shopping: vec![],
@@ -212,8 +218,23 @@ impl Trip {
         Ok(person)
     }
 
+    pub fn remove_account_holder(&mut self, person: usize) -> bool {
+        self.account_holders.remove(&person);
+        self.people[person] = format!("Former traveler {}", person + 1);
+        let Some(&first_member) = self.account_holders.first() else {
+            return false;
+        };
+        if self.owner == person {
+            self.owner = first_member;
+        }
+        true
+    }
+
     pub fn apply_as(&mut self, action: Action, person: usize) -> Result<(), &'static str> {
         match action {
+            Action::AddPerson {
+                permission: false, ..
+            } => Err("Confirm that the companion agreed to share their name with this trip."),
             Action::ReviewRepayment { id, confirm, .. } => self.apply(Action::ReviewRepayment {
                 id,
                 confirm,
@@ -221,7 +242,7 @@ impl Trip {
             }),
             Action::RecordRepayment { from, .. }
                 if from != person
-                    && (person != DEMO_CREATOR || self.account_holders.contains(&from)) =>
+                    && (person != self.owner || self.account_holders.contains(&from)) =>
             {
                 Err(
                     "Only the sender or the creator acting for a companion can record this repayment.",
@@ -233,10 +254,14 @@ impl Trip {
 
     pub fn apply(&mut self, action: Action) -> Result<(), &'static str> {
         match action {
-            Action::AddPerson { name } => {
+            Action::AddPerson { name, permission } => {
                 let name = required(name)?;
                 if self.people.contains(&name) {
                     return Err("This traveler is already on the trip.");
+                }
+                if permission {
+                    self.companion_permissions
+                        .insert(self.people.len(), Utc::now());
                 }
                 self.people.push(name);
             }
@@ -322,7 +347,7 @@ impl Trip {
                 confirm,
             } => {
                 let repayment = self.repayments.get_mut(id).ok_or("Repayment not found.")?;
-                if reviewer != Some(repayment.reviewer(&self.account_holders)) {
+                if reviewer != Some(repayment.reviewer(&self.account_holders, self.owner)) {
                     return Err(
                         "Only the recipient or their designated trip creator can review this repayment.",
                     );
@@ -508,7 +533,7 @@ impl Trip {
                 "from_id": from, "to_id": to, "can_record": amount > pending})
         }).collect::<Vec<_>>();
         let repayments = self.repayments.iter().enumerate().map(|(id, item)| {
-            let reviewer = item.reviewer(&self.account_holders);
+            let reviewer = item.reviewer(&self.account_holders, self.owner);
             serde_json::json!({"id": id, "from": self.people[item.from], "to": self.people[item.to],
                 "amount": money(item.amount), "status": item.status,
                 "reviewer_id": reviewer, "reviewer": self.people[reviewer]})
@@ -532,11 +557,11 @@ impl Trip {
 }
 
 impl Repayment {
-    fn reviewer(&self, account_holders: &BTreeSet<usize>) -> usize {
+    fn reviewer(&self, account_holders: &BTreeSet<usize>, owner: usize) -> usize {
         if account_holders.contains(&self.to) {
             self.to
         } else {
-            DEMO_CREATOR
+            owner
         }
     }
 }
@@ -632,6 +657,8 @@ pub fn sample() -> Trip {
         title: "Costa Verde road trip".into(),
         timezone: TzName(zone.to_string()),
         account_holders: demo_account_holders(),
+        owner: 0,
+        companion_permissions: BTreeMap::new(),
         people: ["Bia", "Caio", "Luiza"]
             .into_iter()
             .map(str::to_owned)
@@ -809,6 +836,30 @@ mod tests {
         })
         .unwrap();
         assert!(!trip.balances().contains_key(&(0, 1)));
+    }
+
+    #[test]
+    fn account_removal_transfers_ownership_without_changing_balances() {
+        let mut trip = sample();
+        let before = trip.balances();
+        assert!(trip.remove_account_holder(0));
+        assert_eq!(trip.owner, 2);
+        assert_eq!(trip.people[0], "Former traveler 1");
+        assert_eq!(trip.balances(), before);
+        assert!(!trip.remove_account_holder(2));
+    }
+
+    #[test]
+    fn companion_permissions_are_required_for_account_holders() {
+        let mut trip = Trip::new("Trip".into(), "Creator".into()).unwrap();
+        let companion = |permission| Action::AddPerson {
+            name: "Companion".into(),
+            permission,
+        };
+        assert!(trip.apply_as(companion(false), 0).is_err());
+        trip.apply_as(companion(true), 0).unwrap();
+        assert_eq!(trip.people[1], "Companion");
+        assert!(trip.companion_permissions.contains_key(&1));
     }
 
     #[test]

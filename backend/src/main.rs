@@ -20,6 +20,7 @@ type ApiResult = Result<Json<Value>, ApiError>;
 enum ApiError {
     Invalid(&'static str),
     Unauthorized,
+    AccountDeleted,
     NotFound,
     IdentityUnavailable,
     Database(sqlx::Error),
@@ -36,6 +37,7 @@ impl IntoResponse for ApiError {
         let (status, message) = match self {
             Self::Invalid(message) => (StatusCode::UNPROCESSABLE_ENTITY, message),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "Sign in again to continue."),
+            Self::AccountDeleted => (StatusCode::GONE, "Your Roadtripping account was deleted."),
             Self::NotFound => (StatusCode::NOT_FOUND, "This trip is unavailable."),
             Self::IdentityUnavailable => {
                 tracing::warn!(kind = "identity", "Keycloak request failed");
@@ -45,7 +47,12 @@ impl IntoResponse for ApiError {
                 )
             }
             Self::Database(error) => {
-                tracing::warn!(kind = "database", error = %error, "Trip request failed");
+                let code = error.as_database_error().and_then(|error| error.code());
+                tracing::warn!(
+                    kind = "database",
+                    code = code.as_deref(),
+                    "Trip request failed"
+                );
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Trip storage is temporarily unavailable.",

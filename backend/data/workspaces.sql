@@ -22,3 +22,10 @@ CREATE TABLE IF NOT EXISTS workspace_invitations (
 );
 
 CREATE INDEX IF NOT EXISTS workspace_invitations_email ON workspace_invitations (email);
+
+CREATE TABLE IF NOT EXISTS workspace_accounts (
+    subject text PRIMARY KEY,
+    notice_version integer,
+    consented_at timestamptz,
+    deleted_at timestamptz
+);

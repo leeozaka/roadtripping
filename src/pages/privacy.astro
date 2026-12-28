@@ -1,0 +1,65 @@
+---
+import { api } from '../lib/api';
+import { authEnabled, tokenFor } from '../lib/session';
+import '../styles.css';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+const token = authEnabled() ? await tokenFor(Astro.session) : undefined;
+let deleted = Astro.cookies.get('roadtripping-deleted')?.value === 'yes';
+Astro.cookies.delete('roadtripping-deleted', { path: '/privacy' });
+let error = '';
+
+if (token) {
+  try {
+    if (Astro.request.method === 'POST') {
+      const form = await Astro.request.formData();
+      const result = await api('/account/privacy/delete', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmed: form.get('confirmed') === 'yes' }),
+      }, token);
+      if (result.ok) {
+        Astro.session?.destroy();
+        Astro.cookies.set('roadtripping-deleted', 'yes', { path: '/privacy', secure: true, httpOnly: true, sameSite: 'lax', maxAge: 30 });
+        return Astro.redirect('/privacy', 303);
+      }
+      error = (await result.json().catch(() => null))?.error ?? 'Account deletion is temporarily unavailable.';
+    }
+    const response = await api('/account/privacy', undefined, token);
+    if (response.status === 401) {
+      Astro.session?.destroy();
+      return Astro.redirect('/privacy', 303);
+    }
+    if (!response.ok) throw new Error('Privacy status unavailable');
+    ({ deleted } = await response.json());
+  } catch {
+    Astro.response.status = 503;
+    error = 'Account privacy settings are temporarily unavailable.';
+  }
+}
+---
+
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Privacy · Roadtripping</title></head>
+<body>
+  <aside class="sidebar"><a class="brand" href="/"><span class="brand-icon">↗</span> Roadtripping</a></aside>
+  <main>
+    <header class="hero"><p class="eyebrow">ROADTRIPPING</p><h1>Privacy</h1></header>
+    <section class="panel settings">
+      <h2>What trip members can see</h2>
+      <p>Everyone on a trip can see trip display names, plans, expenses, and repayments. Your move preference is visible only to you. We use your verified Keycloak email to match invitations.</p>
+    </section>
+    {error && <p class="notice" role="alert">{error}</p>}
+    {deleted && <p class="notice" role="status">Your Roadtripping account was deleted.</p>}
+    {token && !deleted && Astro.response.status !== 503 && <section class="panel settings">
+      <h2>Delete your Roadtripping account</h2>
+      <p>You’ll lose access to your trips. Remaining members will see a numbered former-traveler label in shared records. Trips with no remaining account holders are removed. The app keeps a deletion record for 30 days to prevent accidental re-creation. Your Keycloak sign-in is managed separately.</p>
+      <form method="post" class="fields">
+        <label class="check"><input type="checkbox" name="confirmed" value="yes" required />Delete my Roadtripping account and remove my trip access.</label>
+        <button>Delete Roadtripping account</button>
+      </form>
+    </section>}
+    <p class="subsection"><a href="/">Back to Roadtripping</a></p>
+  </main>
+</body>
+</html>

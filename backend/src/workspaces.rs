@@ -47,7 +47,11 @@ pub async fn router(pool: PgPool, keycloak: Keycloak) -> Result<Router, sqlx::Er
     sqlx::raw_sql(include_str!("../data/workspaces.sql"))
         .execute(&pool)
         .await?;
+    purge_expired(&pool).await?;
+    tokio::spawn(prune_on_interval(pool.clone()));
     Ok(Router::new()
+        .route("/account/privacy", get(privacy_status))
+        .route("/account/privacy/delete", post(delete_account))
         .route("/workspaces", get(list_trips).post(create_trip))
         .route("/workspaces/{id}", get(trip))
         .route("/workspaces/{id}/actions", post(act))
@@ -64,7 +68,7 @@ struct TripSummary {
 }
 
 async fn list_trips(State(state): State<WorkspaceState>, headers: HeaderMap) -> ApiResult {
-    let identity = state.keycloak.authenticate(&headers).await?;
+    let identity = state.authenticate(&headers).await?;
     let trips = sqlx::query_as::<_, (i64, String)>(
         "SELECT t.id, t.data->>'title' AS title FROM workspaces t
          JOIN workspace_members m ON m.workspace_id = t.id WHERE m.subject = $1 ORDER BY t.id",
@@ -101,6 +105,8 @@ async fn list_trips(State(state): State<WorkspaceState>, headers: HeaderMap) -> 
 struct NewTrip {
     title: String,
     name: String,
+    #[serde(default)]
+    consent: bool,
 }
 
 async fn create_trip(
@@ -108,9 +114,10 @@ async fn create_trip(
     headers: HeaderMap,
     Json(input): Json<NewTrip>,
 ) -> ApiResult {
-    let identity = state.keycloak.authenticate(&headers).await?;
+    let identity = state.authenticate(&headers).await?;
     let trip = Trip::new(input.title, input.name).map_err(ApiError::Invalid)?;
     let mut transaction = state.pool.begin().await?;
+    record_consent(&mut transaction, &identity, input.consent).await?;
     let id: i64 = sqlx::query_scalar("INSERT INTO workspaces (data) VALUES ($1) RETURNING id")
         .bind(DbJson(trip))
         .fetch_one(&mut *transaction)
@@ -144,7 +151,7 @@ async fn trip(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> ApiResult {
-    let identity = state.keycloak.authenticate(&headers).await?;
+    let identity = state.authenticate(&headers).await?;
     let (DbJson(mut trip), person, DbJson(preferences)) = sqlx::query_as::<_, MemberTrip>(
         "SELECT t.data, m.person_id, m.preferences FROM workspaces t
          JOIN workspace_members m ON m.workspace_id = t.id WHERE t.id = $1 AND m.subject = $2",
@@ -156,7 +163,7 @@ async fn trip(
     .ok_or(ApiError::NotFound)?;
     preferences.load(&mut trip);
     let mut view = trip.view();
-    view["viewer"] = json!({"person_id":person, "creator":person == 0});
+    view["viewer"] = json!({"person_id":person, "creator":person as usize == trip.owner});
     Ok(Json(view))
 }
 
@@ -166,7 +173,7 @@ async fn act(
     headers: HeaderMap,
     Json(action): Json<Action>,
 ) -> ApiResult {
-    let identity = state.keycloak.authenticate(&headers).await?;
+    let identity = state.authenticate(&headers).await?;
     let mut transaction = state.pool.begin().await?;
     let (DbJson(mut trip), person, DbJson(preferences)) = sqlx::query_as::<_, MemberTrip>(
         "SELECT t.data, m.person_id, m.preferences FROM workspaces t
@@ -214,7 +221,7 @@ async fn preview(
     headers: HeaderMap,
     Query(input): Query<Preview>,
 ) -> ApiResult {
-    let identity = state.keycloak.authenticate(&headers).await?;
+    let identity = state.authenticate(&headers).await?;
     let DbJson(trip) = sqlx::query_scalar::<_, DbJson<Trip>>(
         "SELECT t.data FROM workspaces t JOIN workspace_members m ON m.workspace_id = t.id
          WHERE t.id = $1 AND m.subject = $2",
@@ -241,7 +248,7 @@ async fn invite(
     headers: HeaderMap,
     Json(input): Json<Invitation>,
 ) -> ApiResult {
-    let identity = state.keycloak.authenticate(&headers).await?;
+    let identity = state.authenticate(&headers).await?;
     let email = input.email.trim().to_lowercase();
     if email.chars().count() > 254
         || email.chars().any(char::is_whitespace)
@@ -253,20 +260,36 @@ async fn invite(
             "Enter the traveler's Keycloak email address.",
         ));
     }
-    let result = sqlx::query(
-        "INSERT INTO workspace_invitations (workspace_id, email)
-         SELECT workspace_id, $3 FROM workspace_members WHERE workspace_id = $1 AND subject = $2 AND person_id = 0
-         ON CONFLICT (workspace_id, email) DO UPDATE SET expires_at = now() + interval '7 days'",
-    ).bind(id).bind(identity.subject).bind(email).execute(&state.pool).await?;
-    if result.rows_affected() == 0 {
+    let mut transaction = state.pool.begin().await?;
+    let owner = sqlx::query_scalar::<_, i32>(
+        "SELECT m.person_id FROM workspaces t JOIN workspace_members m ON m.workspace_id = t.id
+         WHERE t.id = $1 AND m.subject = $2
+         AND m.person_id = COALESCE((t.data->>'owner')::integer, 0) FOR UPDATE OF t",
+    )
+    .bind(id)
+    .bind(identity.subject)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    if owner.is_none() {
         return Err(ApiError::NotFound);
     }
+    sqlx::query(
+        "INSERT INTO workspace_invitations (workspace_id, email) VALUES ($1, $2)
+         ON CONFLICT (workspace_id, email) DO UPDATE SET expires_at = now() + interval '7 days'",
+    )
+    .bind(id)
+    .bind(email)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
     Ok(Json(json!({"status":"ok"})))
 }
 
 #[derive(Deserialize)]
 struct Join {
     name: String,
+    #[serde(default)]
+    consent: bool,
 }
 
 async fn join(
@@ -275,7 +298,7 @@ async fn join(
     headers: HeaderMap,
     Json(input): Json<Join>,
 ) -> ApiResult {
-    let identity = state.keycloak.authenticate(&headers).await?;
+    let identity = state.authenticate(&headers).await?;
     let email = state
         .keycloak
         .verified_email(&identity)
@@ -285,6 +308,7 @@ async fn join(
         ))?;
     let name = required(input.name).map_err(ApiError::Invalid)?;
     let mut transaction = state.pool.begin().await?;
+    record_consent(&mut transaction, &identity, input.consent).await?;
     let DbJson(mut trip) = sqlx::query_scalar::<_, DbJson<Trip>>(
         "SELECT t.data FROM workspaces t JOIN workspace_invitations i ON i.workspace_id = t.id
          WHERE t.id = $1 AND i.email = $2 AND i.expires_at > now() FOR UPDATE OF t, i",
@@ -316,4 +340,127 @@ async fn join(
         .await?;
     transaction.commit().await?;
     Ok(Json(json!({"id":id})))
+}
+
+impl WorkspaceState {
+    async fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, ApiError> {
+        let identity = self.keycloak.authenticate(headers).await?;
+        let deleted = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM workspace_accounts WHERE subject = $1 AND deleted_at IS NOT NULL)",
+        ).bind(&identity.subject).fetch_one(&self.pool).await?;
+        if deleted {
+            return Err(ApiError::AccountDeleted);
+        }
+        Ok(identity)
+    }
+}
+
+async fn record_consent(
+    transaction: &mut Transaction<'_, Postgres>,
+    identity: &Identity,
+    consent: bool,
+) -> Result<(), ApiError> {
+    if !consent {
+        return Err(ApiError::Invalid(
+            "Accept the privacy notice to create or join a trip.",
+        ));
+    }
+    let saved = sqlx::query(
+        "INSERT INTO workspace_accounts (subject, notice_version, consented_at) VALUES ($1, 1, now())
+         ON CONFLICT (subject) DO UPDATE SET notice_version = 1, consented_at = now()
+         WHERE workspace_accounts.deleted_at IS NULL",
+    ).bind(&identity.subject).execute(&mut **transaction).await?;
+    if saved.rows_affected() == 0 {
+        return Err(ApiError::AccountDeleted);
+    }
+    Ok(())
+}
+
+async fn privacy_status(State(state): State<WorkspaceState>, headers: HeaderMap) -> ApiResult {
+    let identity = state.keycloak.authenticate(&headers).await?;
+    let account = sqlx::query_as::<_, (Option<i32>, bool)>(
+        "SELECT notice_version, deleted_at IS NOT NULL FROM workspace_accounts WHERE subject = $1",
+    )
+    .bind(identity.subject)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (notice_version, deleted) = account.unwrap_or((None, false));
+    Ok(Json(
+        json!({"notice_version":notice_version, "deleted":deleted}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct DeleteAccount {
+    confirmed: bool,
+}
+
+async fn delete_account(
+    State(state): State<WorkspaceState>,
+    headers: HeaderMap,
+    Json(input): Json<DeleteAccount>,
+) -> ApiResult {
+    let identity = state.keycloak.authenticate(&headers).await?;
+    if !input.confirmed {
+        return Err(ApiError::Invalid("Confirm account deletion."));
+    }
+    let email = state.keycloak.verified_email(&identity).await?;
+    let mut transaction = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO workspace_accounts (subject, deleted_at) VALUES ($1, now())
+         ON CONFLICT (subject) DO UPDATE SET deleted_at = COALESCE(workspace_accounts.deleted_at, now()),
+            notice_version = NULL, consented_at = NULL",
+    ).bind(&identity.subject).execute(&mut *transaction).await?;
+    let trips = sqlx::query_as::<_, (i64, i32, DbJson<Trip>)>(
+        "SELECT t.id, m.person_id, t.data FROM workspaces t
+         JOIN workspace_members m ON m.workspace_id = t.id
+         WHERE m.subject = $1 ORDER BY t.id FOR UPDATE OF t",
+    )
+    .bind(&identity.subject)
+    .fetch_all(&mut *transaction)
+    .await?;
+    for (id, person, DbJson(mut trip)) in trips {
+        if trip.remove_account_holder(person as usize) {
+            save_trip(&mut transaction, id, &trip).await?;
+        } else {
+            sqlx::query("DELETE FROM workspaces WHERE id = $1")
+                .bind(id)
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    sqlx::query("DELETE FROM workspace_members WHERE subject = $1")
+        .bind(&identity.subject)
+        .execute(&mut *transaction)
+        .await?;
+    if let Some(email) = email {
+        sqlx::query("DELETE FROM workspace_invitations WHERE email = $1")
+            .bind(email)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    transaction.commit().await?;
+    Ok(Json(json!({"status":"deleted"})))
+}
+
+async fn purge_expired(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM workspace_accounts WHERE deleted_at < now() - interval '30 days'")
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM workspace_invitations WHERE expires_at <= now()")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn prune_on_interval(pool: PgPool) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        if purge_expired(&pool).await.is_err() {
+            tracing::warn!(
+                kind = "privacy",
+                "Expired account records could not be purged"
+            );
+        }
+    }
 }

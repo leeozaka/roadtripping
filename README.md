@@ -29,7 +29,7 @@ npm test
 
 Repayments reserve the recorded amount while awaiting review. Confirmation reduces the assigned balance. The demo lets you simulate the recipient confirming, or the creator confirming for an unregistered companion.
 
-Remaining milestones include account consent and deletion, persistent places and live routing, shared-cache invalidation, and OpenTelemetry alert delivery. The development demo uses one PostgreSQL document for the sample trip.
+Remaining milestones include persistent places and live routing, shared-cache invalidation, and OpenTelemetry alert delivery. The development demo uses one PostgreSQL document for the sample trip.
 
 ## Brazil map and routing
 
@@ -54,3 +54,11 @@ Set these environment variables for both processes, using a dedicated PostgreSQL
 Run `backend/target/debug/roadtripping-api` and `npm start` in separate processes. For local development, set the issuer and public origin to HTTP URLs on `127.0.0.1` with their respective ports. The web server connects to the API at `http://127.0.0.1:4100` by default. For a reverse proxy, preserve the public request origin and run the API on the same host. Use a private, writable Astro session directory on the web host.
 
 Signed-in travelers can create trips. The creator can invite by verified Keycloak email, and invited travelers accept from My trips. Invitations expire after seven days and appear in the app. Per-trip membership controls reads and writes. Repayment reviews use the signed-in traveler, and move preferences are private to each member of the trip. Sessions currently end when the Keycloak access token expires, or when a traveler signs out of Roadtripping.
+
+## Account privacy
+
+Creating or joining a trip records acceptance of the current privacy notice. Adding a companion requires confirmation that they agreed to share their name, and the app records when permission was confirmed. The notice text is the MVP copy pending review.
+
+Account deletion immediately removes Roadtripping access and clears membership and scheduling preferences. Shared trips retain ledger references under numbered former-traveler labels, and ownership passes to the earliest remaining account holder. Trips with no remaining account holders are removed. Free-form trip content is shared data and can still contain names typed by travelers. Keycloak account deletion is managed by the identity administrator.
+
+A Roadtripping subject tombstone expires after 30 days and is cleaned at API startup and hourly while it runs. Expired invitations are cleaned on the same schedule. Production backup rotation and restore procedures must respect the agreed maximum retention of one year from account deletion. These procedures depend on the VPS backup setup.

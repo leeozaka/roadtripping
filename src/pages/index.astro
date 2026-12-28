@@ -14,6 +14,7 @@ const active = sections.includes(requestedSection) ? requestedSection : 'itinera
 Astro.response.headers.set('Cache-Control', 'no-store');
 
 const secureWorkspace = authEnabled();
+const consentLabel = 'I agree to share my trip display name with trip members and have Roadtripping store my trip activity.';
 const accessToken = secureWorkspace ? await tokenFor(Astro.session) : undefined;
 const authenticated = Boolean(accessToken);
 const requestedTrip = Astro.url.searchParams.get('trip') ?? '';
@@ -41,7 +42,7 @@ try {
           ? `/workspaces/${targetId}/${action === 'invite' ? 'invitations' : 'join'}` : undefined;
       if (target) {
         const response = await call(target, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields),
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...fields, consent: fields.consent === 'yes' }),
         });
         const result = await response.json().catch(() => null);
         if (response.ok && action !== 'invite') return Astro.redirect(`/?trip=${result.id}`, 303);
@@ -69,6 +70,7 @@ try {
       }
     } else {
       const payload: Record<string, unknown> = { action, ...fields };
+      if (action === 'add_person') payload.permission = fields.permission === 'yes';
       if (action === 'move') payload.id = Number(fields.id);
       if (action === 'record_repayment') {
         payload.from = Number(fields.from);
@@ -113,8 +115,13 @@ try {
       Astro.session?.destroy();
       return Astro.redirect('/', 303);
     }
-    if (!response.ok) throw new Error('Workspaces unavailable');
-    ({ trips, invitations } = await response.json());
+    if (response.status === 410) {
+      Astro.response.status = 410;
+      message = 'Your Roadtripping account was deleted.';
+    } else {
+      if (!response.ok) throw new Error('Workspaces unavailable');
+      ({ trips, invitations } = await response.json());
+    }
   }
   if (tripEndpoint) {
     const response = await call(tripEndpoint);
@@ -122,9 +129,9 @@ try {
       Astro.session?.destroy();
       return Astro.redirect('/', 303);
     }
-    if (response.status === 404 && secureWorkspace) {
-      Astro.response.status = 404;
-      message = 'This trip is unavailable.';
+    if ([404, 410].includes(response.status) && secureWorkspace) {
+      Astro.response.status = response.status;
+      message = response.status === 410 ? 'Your Roadtripping account was deleted.' : 'This trip is unavailable.';
     } else {
       if (!response.ok) throw new Error('Trip unavailable');
       trip = await response.json();
@@ -167,7 +174,7 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
       </a>)}
     </nav>}
     {!secureWorkspace && <div class="trip-note"><span class="dot"></span> Demo workspace</div>}
-    {authenticated && <div class="trip-note account-actions"><a href="/">My trips</a><form action="/auth/logout" method="post"><button>Sign out</button></form></div>}
+    {authenticated && <div class="trip-note account-actions"><a href="/">My trips</a><a href="/privacy">Privacy</a><form action="/auth/logout" method="post"><button>Sign out</button></form></div>}
   </aside>
 
   <main>
@@ -182,7 +189,7 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
       <h2>Sign in to Roadtripping</h2>
       <p><a href="/auth/login">Continue with Keycloak</a></p>
     </section>}
-    {authenticated && !tripId && <div class="content-grid">
+    {authenticated && !tripId && Astro.response.status !== 410 && <div class="content-grid">
       <section>
         <div class="section-head"><h2>My trips</h2></div>
         <div class="panel list">
@@ -195,6 +202,8 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
             <input type="hidden" name="action" value="join_trip" />
             <input type="hidden" name="trip_id" value={item.id} />
             <label>Your trip display name<input name="name" required maxlength="160" /></label>
+            <label class="check"><input type="checkbox" name="consent" value="yes" required />{consentLabel}</label>
+            <a href="/privacy">Privacy notice</a>
             <button>Accept invitation</button>
           </form>
         </section>)}
@@ -205,6 +214,8 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
           <input type="hidden" name="action" value="create_trip" />
           <label>Trip name<input name="title" required maxlength="160" /></label>
           <label>Your trip display name<input name="name" required maxlength="160" /></label>
+          <label class="check"><input type="checkbox" name="consent" value="yes" required />{consentLabel}</label>
+          <a href="/privacy">Privacy notice</a>
           <button>Create trip</button>
         </form>
       </section>
@@ -415,7 +426,11 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
       </section>
       <section class="panel sidebar-panel"><h2>Add a companion</h2>
         <form method="post" class="fields"><input type="hidden" name="action" value="add_person" />
-          <label>Name<input name="name" maxlength="160" required /></label><button>Add companion</button>
+          <label>Name<input name="name" maxlength="160" required /></label>
+          {secureWorkspace && <label class="check"><input type="checkbox" name="permission" value="yes" required />
+            This companion agreed to share their name with everyone on this trip.
+          </label>}
+          <button>Add companion</button>
         </form>
       </section>
       {trip.viewer?.creator && <section class="panel sidebar-panel">
