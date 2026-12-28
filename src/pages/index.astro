@@ -30,6 +30,15 @@ try {
     } else {
       const payload: Record<string, unknown> = { action, ...fields };
       if (action === 'move') payload.id = Number(fields.id);
+      if (action === 'record_repayment') {
+        payload.from = Number(fields.from);
+        payload.to = Number(fields.to);
+      }
+      if (action === 'review_repayment') {
+        payload.id = Number(fields.id);
+        payload.reviewer = Number(fields.reviewer);
+        payload.confirm = fields.confirm === 'yes';
+      }
       if (action === 'move_default') payload.mode = fields.mode || null;
       if (action === 'add_shopping_item') payload.quantity = Number(fields.quantity);
       if (action === 'bill') {
@@ -54,7 +63,8 @@ try {
         body: JSON.stringify(payload),
       });
       if (response.ok) return Astro.redirect(`/?view=${active}`, 303);
-      message = (await response.json()).error ?? 'Check the submitted values and try again.';
+      const error = await response.json().catch(() => null);
+      message = error?.error ?? 'Check the submitted values and try again.';
     }
   }
   const response = await api('/trip');
@@ -202,8 +212,45 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
         </div>
         <h2 class="subsection">Who owes whom</h2>
         <div class="panel list">
-          {trip.debts.length ? trip.debts.map(debt => <article><span>{debt.from} owes {debt.to}</span><strong>{debt.amount}</strong></article>) : <p>No assigned balances.</p>}
+          {trip.debts.length ? trip.debts.map(debt => <article>
+            <div><strong>{debt.from} owes {debt.to}</strong>
+              {debt.can_record && <details><summary>Record repayment</summary>
+                <form method="post" class="fields">
+                  <input type="hidden" name="action" value="record_repayment" />
+                  <input type="hidden" name="from" value={debt.from_id} />
+                  <input type="hidden" name="to" value={debt.to_id} />
+                  <label>Amount (BRL)<input name="amount" inputmode="decimal" required /></label>
+                  <button>Request confirmation</button>
+                </form>
+              </details>}
+            </div>
+            <strong>{debt.amount}</strong>
+          </article>) : <p>No assigned balances.</p>}
         </div>
+        {trip.repayments.length > 0 && <section>
+          <h2 class="subsection">Repayments</h2>
+          <div class="panel list">
+            {trip.repayments.map(item => <article>
+              <div><h3>{item.from} paid {item.to}</h3>
+                {item.status === 'pending' ? <>
+                  <p class="muted">Waiting for {item.reviewer} to confirm</p>
+                  <details><summary>Review as {item.reviewer} in demo</summary>
+                    <form method="post" class="fields">
+                      <input type="hidden" name="action" value="review_repayment" />
+                      <input type="hidden" name="id" value={item.id} />
+                      <input type="hidden" name="reviewer" value={item.reviewer_id} />
+                      <div class="actions">
+                        <button name="confirm" value="yes">Confirm</button>
+                        <button name="confirm" value="no">Decline</button>
+                      </div>
+                    </form>
+                  </details>
+                </> : <p class="muted">{item.status === 'confirmed' ? 'Confirmed' : 'Declined'}</p>}
+              </div>
+              <strong>{item.amount}</strong>
+            </article>)}
+          </div>
+        </section>}
       </section>
       <section class="panel sidebar-panel">
         <h2>Record a bill</h2>

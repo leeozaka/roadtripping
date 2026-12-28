@@ -106,8 +106,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/trip/actions", post(act))
         .route("/trip/move-preview", get(preview))
         .with_state(pool);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:4100").await?;
-    tracing::info!("Roadtripping demo API listening on 127.0.0.1:4100");
+    let port =
+        std::env::var("ROADTRIPPING_API_PORT").map_or(Ok(4100), |port| port.parse::<u16>())?;
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    tracing::info!(address = %listener.local_addr()?, "Roadtripping demo API listening");
     axum::serve(listener, app).await?;
     Ok(())
 }

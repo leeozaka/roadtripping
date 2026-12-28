@@ -13,6 +13,8 @@ pub struct Trip {
     #[serde(default)]
     pub shopping: Vec<ShoppingItem>,
     #[serde(default)]
+    pub repayments: Vec<Repayment>,
+    #[serde(default)]
     pub last_move: Option<MoveMode>,
     #[serde(default)]
     pub consecutive_moves: u32,
@@ -49,6 +51,26 @@ pub struct Bill {
     pub shares: BTreeMap<usize, i64>,
 }
 
+// Account roles are fixture data until the demo uses authenticated trip members.
+const DEMO_CREATOR: usize = 0;
+const DEMO_ACCOUNT_HOLDERS: &[usize] = &[0, 2];
+
+#[derive(Serialize, Deserialize)]
+pub struct Repayment {
+    from: usize,
+    to: usize,
+    amount: i64,
+    status: RepaymentStatus,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RepaymentStatus {
+    Pending,
+    Confirmed,
+    Declined,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MoveMode {
@@ -77,6 +99,16 @@ pub enum Action {
     },
     MoveDefault {
         mode: Option<MoveMode>,
+    },
+    RecordRepayment {
+        from: usize,
+        to: usize,
+        amount: String,
+    },
+    ReviewRepayment {
+        id: usize,
+        reviewer: usize,
+        confirm: bool,
     },
     AddShoppingItem {
         title: String,
@@ -193,6 +225,49 @@ impl Trip {
             Action::MoveDefault { mode } => {
                 self.move_default = mode;
                 self.consecutive_moves = 0;
+            }
+            Action::RecordRepayment { from, to, amount } => {
+                let amount = cents(&amount)?;
+                let balance = self.balances().get(&(from, to)).copied().unwrap_or(0);
+                let pending = self
+                    .repayments
+                    .iter()
+                    .filter(|repayment| {
+                        repayment.from == from
+                            && repayment.to == to
+                            && repayment.status == RepaymentStatus::Pending
+                    })
+                    .map(|repayment| repayment.amount)
+                    .sum::<i64>();
+                if amount <= 0 || amount > balance - pending {
+                    return Err("Enter a positive amount within the balance available to repay.");
+                }
+                self.repayments.push(Repayment {
+                    from,
+                    to,
+                    amount,
+                    status: RepaymentStatus::Pending,
+                });
+            }
+            Action::ReviewRepayment {
+                id,
+                reviewer,
+                confirm,
+            } => {
+                let repayment = self.repayments.get_mut(id).ok_or("Repayment not found.")?;
+                if reviewer != repayment.reviewer() {
+                    return Err(
+                        "Only the recipient or their designated trip creator can review this repayment.",
+                    );
+                }
+                if repayment.status != RepaymentStatus::Pending {
+                    return Err("This repayment has already been reviewed.");
+                }
+                repayment.status = if confirm {
+                    RepaymentStatus::Confirmed
+                } else {
+                    RepaymentStatus::Declined
+                };
             }
             Action::AddShoppingItem { title, quantity } => {
                 if !(1..=10_000).contains(&quantity) {
@@ -314,6 +389,28 @@ impl Trip {
         Ok(changes)
     }
 
+    fn balances(&self) -> BTreeMap<(usize, usize), i64> {
+        let mut amounts = BTreeMap::<(usize, usize), i64>::new();
+        for bill in &self.bills {
+            for (&debtor, &amount) in &bill.shares {
+                if debtor != bill.payer {
+                    *amounts.entry((debtor, bill.payer)).or_default() += amount;
+                    *amounts.entry((bill.payer, debtor)).or_default() -= amount;
+                }
+            }
+        }
+        for repayment in self
+            .repayments
+            .iter()
+            .filter(|item| item.status == RepaymentStatus::Confirmed)
+        {
+            *amounts.entry((repayment.from, repayment.to)).or_default() -= repayment.amount;
+            *amounts.entry((repayment.to, repayment.from)).or_default() += repayment.amount;
+        }
+        amounts.retain(|_, amount| *amount > 0);
+        amounts
+    }
+
     pub fn view(&self) -> serde_json::Value {
         let mut days = BTreeMap::<String, Vec<_>>::new();
         let mut backlog = vec![];
@@ -328,20 +425,26 @@ impl Trip {
                 None => backlog.push(value),
             }
         }
-        let mut debts = BTreeMap::<(usize, usize), i64>::new();
-        let bills = self.bills.iter().map(|bill| {
-            for (&from, &amount) in &bill.shares {
-                if from != bill.payer {
-                    *debts.entry((from, bill.payer)).or_default() += amount;
-                }
-            }
-            serde_json::json!({"title": bill.title, "payer": self.people[bill.payer],
-                "total": money(bill.total), "open": money(bill.total - bill.shares.values().sum::<i64>()),
-                "warning": bill.shares.values().sum::<i64>() < bill.total})
+        let bills = self
+            .bills
+            .iter()
+            .map(|bill| {
+                let open = bill.total - bill.shares.values().sum::<i64>();
+                serde_json::json!({"title": bill.title, "payer": self.people[bill.payer],
+                "total": money(bill.total), "open": money(open), "warning": open > 0})
+            })
+            .collect::<Vec<_>>();
+        let debts = self.balances().into_iter().map(|((from, to), amount)| {
+            let pending = self.repayments.iter().filter(|item| item.from == from && item.to == to
+                && item.status == RepaymentStatus::Pending).map(|item| item.amount).sum::<i64>();
+            serde_json::json!({"from": self.people[from], "to": self.people[to], "amount": money(amount),
+                "from_id": from, "to_id": to, "can_record": amount > pending})
         }).collect::<Vec<_>>();
-        let debts = debts.iter().filter_map(|(&(from, to), &amount)| {
-            let net = amount - debts.get(&(to, from)).copied().unwrap_or(0);
-            (net > 0).then(|| serde_json::json!({"from": self.people[from], "to": self.people[to], "amount": money(net)}))
+        let repayments = self.repayments.iter().enumerate().map(|(id, item)| {
+            let reviewer = item.reviewer();
+            serde_json::json!({"id": id, "from": self.people[item.from], "to": self.people[item.to],
+                "amount": money(item.amount), "status": item.status,
+                "reviewer_id": reviewer, "reviewer": self.people[reviewer]})
         }).collect::<Vec<_>>();
         let shopping = self
             .shopping
@@ -353,11 +456,21 @@ impl Trip {
             })
             .collect::<Vec<_>>();
         serde_json::json!({"title": self.title, "shopping": shopping, "timezone": self.timezone, "people":self.people,
-            "days": days, "backlog": backlog, "bills": bills, "debts": debts,
+            "days": days, "backlog": backlog, "bills": bills, "debts": debts, "repayments": repayments,
             "total": money(self.bills.iter().map(|bill| bill.total).sum()),
             "open": money(self.bills.iter().map(|bill| bill.total - bill.shares.values().sum::<i64>()).sum()),
             "move_default": self.move_default,
             "suggested_default": self.last_move.filter(|mode| self.consecutive_moves >= 3 && Some(*mode) != self.move_default)})
+    }
+}
+
+impl Repayment {
+    fn reviewer(&self) -> usize {
+        if DEMO_ACCOUNT_HOLDERS.contains(&self.to) {
+            self.to
+        } else {
+            DEMO_CREATOR
+        }
     }
 }
 
@@ -473,6 +586,7 @@ pub fn sample() -> Trip {
             shares: BTreeMap::from([(0, 2000), (1, 1500)]),
         }],
         shopping: vec![],
+        repayments: vec![],
         last_move: None,
         consecutive_moves: 0,
         move_default: None,
@@ -549,10 +663,83 @@ mod tests {
         assert_eq!(
             view["debts"],
             serde_json::json!([
-                {"from":"Bia", "to":"Luiza", "amount":"R$ 20,00"},
-                {"from":"Caio", "to":"Luiza", "amount":"R$ 15,00"},
+                {"from":"Bia", "to":"Luiza", "amount":"R$ 20,00", "from_id":0, "to_id":2, "can_record":true},
+                {"from":"Caio", "to":"Luiza", "amount":"R$ 15,00", "from_id":1, "to_id":2, "can_record":true},
             ])
         );
+    }
+
+    #[test]
+    fn repayment_reserves_pending_amount_and_posts_once_when_confirmed() {
+        let mut trip = sample();
+        let record = || Action::RecordRepayment {
+            from: 0,
+            to: 2,
+            amount: "12".into(),
+        };
+        trip.apply(record()).unwrap();
+        assert!(trip.apply(record()).is_err());
+        assert_eq!(trip.balances()[&(0, 2)], 2000);
+        assert!(
+            trip.apply(Action::ReviewRepayment {
+                id: 0,
+                reviewer: 1,
+                confirm: true
+            })
+            .is_err()
+        );
+        let confirm = || Action::ReviewRepayment {
+            id: 0,
+            reviewer: 2,
+            confirm: true,
+        };
+        trip.apply(confirm()).unwrap();
+        assert_eq!(trip.balances()[&(0, 2)], 800);
+        assert!(trip.apply(confirm()).is_err());
+        assert_eq!(trip.view()["open"], "R$ 15,00");
+    }
+
+    #[test]
+    fn creator_can_decline_for_companion_and_release_pending_amount() {
+        let mut trip = sample();
+        trip.apply(Action::Bill {
+            title: "Parking".into(),
+            payer: 1,
+            total: "9".into(),
+            participants: vec![0],
+            custom: None,
+            purchases: BTreeMap::new(),
+        })
+        .unwrap();
+        let record = || Action::RecordRepayment {
+            from: 0,
+            to: 1,
+            amount: "9".into(),
+        };
+        trip.apply(record()).unwrap();
+        assert!(
+            trip.apply(Action::ReviewRepayment {
+                id: 0,
+                reviewer: 1,
+                confirm: true
+            })
+            .is_err()
+        );
+        trip.apply(Action::ReviewRepayment {
+            id: 0,
+            reviewer: 0,
+            confirm: false,
+        })
+        .unwrap();
+        assert_eq!(trip.balances()[&(0, 1)], 900);
+        trip.apply(record()).unwrap();
+        trip.apply(Action::ReviewRepayment {
+            id: 1,
+            reviewer: 0,
+            confirm: true,
+        })
+        .unwrap();
+        assert!(!trip.balances().contains_key(&(0, 1)));
     }
 
     #[test]

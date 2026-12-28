@@ -26,4 +26,6 @@ npm test
 - Add companions by name. Track whole shopping quantities and check out partial purchases. Record equal or custom bill shares in Brazilian reais. A short allocation leaves a visible open balance and creates debts only for assigned amounts.
 - Persist changes in PostgreSQL. Axum locks the sample trip while applying changes and calculates the itinerary and balances for the Astro server. The API logs database failures as structured warnings.
 
-The next release milestones include Keycloak and per-trip access, account consent and deletion, persistent places and route maps, repayment confirmation, shared-cache invalidation, and OpenTelemetry alert delivery. The development demo uses one PostgreSQL document for the sample trip.
+Repayments reserve the recorded amount while awaiting review. Confirmation reduces the assigned balance. The demo lets you simulate the recipient confirming, or the creator confirming for an unregistered companion.
+
+The next release milestones include Keycloak and per-trip access, account consent and deletion, persistent places and route maps, authenticated repayment review, shared-cache invalidation, and OpenTelemetry alert delivery. The development demo uses one PostgreSQL document for the sample trip.
