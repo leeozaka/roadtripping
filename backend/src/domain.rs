@@ -1,0 +1,618 @@
+use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Serialize, Deserialize)]
+pub struct Trip {
+    pub title: String,
+    pub timezone: TzName,
+    pub people: Vec<String>,
+    pub stops: Vec<Stop>,
+    pub bills: Vec<Bill>,
+    #[serde(default)]
+    pub shopping: Vec<ShoppingItem>,
+    #[serde(default)]
+    pub last_move: Option<MoveMode>,
+    #[serde(default)]
+    pub consecutive_moves: u32,
+    #[serde(default)]
+    pub move_default: Option<MoveMode>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TzName(pub String);
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Stop {
+    pub title: String,
+    pub place: String,
+    pub tag: String,
+    pub timezone: TzName,
+    pub start: Option<DateTime<Utc>>,
+    pub return_to_hotel: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ShoppingItem {
+    pub title: String,
+    pub needed: u32,
+    pub purchased: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Bill {
+    pub title: String,
+    pub payer: usize,
+    pub total: i64,
+    pub shares: BTreeMap<usize, i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveMode {
+    Only,
+    Shift,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Action {
+    AddPerson {
+        name: String,
+    },
+    AddStop {
+        title: String,
+        place: String,
+        tag: String,
+        timezone: String,
+        time: Option<String>,
+        return_to_hotel: Option<String>,
+    },
+    Move {
+        id: usize,
+        time: String,
+        mode: MoveMode,
+    },
+    MoveDefault {
+        mode: Option<MoveMode>,
+    },
+    AddShoppingItem {
+        title: String,
+        quantity: u32,
+    },
+    Bill {
+        title: String,
+        payer: usize,
+        total: String,
+        participants: Vec<usize>,
+        custom: Option<BTreeMap<usize, String>>,
+        #[serde(default)]
+        purchases: BTreeMap<usize, u32>,
+    },
+}
+
+fn required(value: String) -> Result<String, &'static str> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > 160 {
+        return Err("Enter text between 1 and 160 characters.");
+    }
+    Ok(value.to_owned())
+}
+
+fn parse_time(value: &str, zone: Tz) -> Result<DateTime<Utc>, &'static str> {
+    let time = NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M")
+        .map_err(|_| "Enter a valid date and time.")?;
+    time.and_local_timezone(zone)
+        .single()
+        .map(|time| time.to_utc())
+        .ok_or("Choose a local time that occurs exactly once.")
+}
+
+fn cents(value: &str) -> Result<i64, &'static str> {
+    let invalid = "Enter an amount in reais with up to two decimal places.";
+    let (whole, fraction) = value
+        .trim()
+        .split_once(['.', ','])
+        .unwrap_or((value.trim(), ""));
+    if whole.is_empty()
+        || fraction.len() > 2
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|c| c.is_ascii_digit())
+    {
+        return Err(invalid);
+    }
+    let whole = whole.parse::<i64>().map_err(|_| invalid)?;
+    let fraction = match fraction.len() {
+        0 => 0,
+        1 => fraction.parse::<i64>().map_err(|_| invalid)? * 10,
+        _ => fraction.parse::<i64>().map_err(|_| invalid)?,
+    };
+    if whole > 1_000_000 {
+        return Err("Enter an amount of at most R$ 1.000.000,99.");
+    }
+    Ok(whole * 100 + fraction)
+}
+
+impl Trip {
+    pub fn apply(&mut self, action: Action) -> Result<(), &'static str> {
+        match action {
+            Action::AddPerson { name } => {
+                let name = required(name)?;
+                if self.people.contains(&name) {
+                    return Err("This traveler is already on the trip.");
+                }
+                self.people.push(name);
+            }
+            Action::AddStop {
+                title,
+                place,
+                tag,
+                timezone,
+                time,
+                return_to_hotel,
+            } => {
+                let zone = timezone
+                    .parse::<Tz>()
+                    .map_err(|_| "Choose a valid time zone.")?;
+                let start = time
+                    .filter(|time| !time.is_empty())
+                    .map(|time| parse_time(&time, zone))
+                    .transpose()?;
+                self.stops.push(Stop {
+                    title: required(title)?,
+                    place: required(place)?,
+                    tag: required(tag)?,
+                    timezone: TzName(timezone),
+                    start,
+                    return_to_hotel: return_to_hotel.is_some(),
+                });
+            }
+            Action::Move { id, time, mode } => {
+                let stop = self.stops.get(id).ok_or("Stop not found.")?;
+                let zone = stop
+                    .timezone
+                    .0
+                    .parse::<Tz>()
+                    .map_err(|_| "Invalid time zone.")?;
+                let start = parse_time(&time, zone)?;
+                let changes = self.move_changes(id, start, mode)?;
+                for change in changes {
+                    self.stops[change.id].start = Some(change.start);
+                }
+                self.consecutive_moves = if self.last_move == Some(mode) {
+                    self.consecutive_moves.saturating_add(1)
+                } else {
+                    1
+                };
+                self.last_move = Some(mode);
+            }
+            Action::MoveDefault { mode } => {
+                self.move_default = mode;
+                self.consecutive_moves = 0;
+            }
+            Action::AddShoppingItem { title, quantity } => {
+                if !(1..=10_000).contains(&quantity) {
+                    return Err("Enter a whole quantity between 1 and 10,000.");
+                }
+                self.shopping.push(ShoppingItem {
+                    title: required(title)?,
+                    needed: quantity,
+                    purchased: 0,
+                });
+            }
+            Action::Bill {
+                title,
+                payer,
+                total,
+                participants,
+                custom,
+                purchases,
+            } => {
+                let title = required(title)?;
+                for (&id, &quantity) in &purchases {
+                    let item = self.shopping.get(id).ok_or("Shopping item not found.")?;
+                    if quantity > item.needed - item.purchased {
+                        return Err("A purchase exceeds the quantity still needed.");
+                    }
+                }
+                let total = cents(&total)?;
+                let participants = participants.into_iter().collect::<BTreeSet<_>>();
+                if payer >= self.people.len()
+                    || participants.iter().any(|&id| id >= self.people.len())
+                {
+                    return Err("Choose travelers on this trip.");
+                }
+                if participants.is_empty() || total == 0 {
+                    return Err("Choose participants and enter a positive bill total.");
+                }
+                let shares = match custom {
+                    Some(amounts) => {
+                        if amounts.keys().any(|id| !participants.contains(id)) {
+                            return Err("Only selected travelers can have shares.");
+                        }
+                        participants
+                            .into_iter()
+                            .map(|id| {
+                                let value =
+                                    amounts.get(&id).map(String::as_str).unwrap_or("").trim();
+                                Ok((id, if value.is_empty() { 0 } else { cents(value)? }))
+                            })
+                            .collect::<Result<BTreeMap<_, _>, &'static str>>()?
+                    }
+                    None => {
+                        let count = participants.len() as i64;
+                        participants
+                            .into_iter()
+                            .enumerate()
+                            .map(|(position, id)| {
+                                (
+                                    id,
+                                    total / count + i64::from((position as i64) < total % count),
+                                )
+                            })
+                            .collect()
+                    }
+                };
+                if shares.values().sum::<i64>() > total {
+                    return Err("Shares exceed the bill total.");
+                }
+                for (id, quantity) in purchases {
+                    self.shopping[id].purchased += quantity;
+                }
+                self.bills.push(Bill {
+                    title,
+                    payer,
+                    total,
+                    shares,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn preview(
+        &self,
+        id: usize,
+        time: &str,
+        mode: MoveMode,
+    ) -> Result<Vec<MoveChange>, &'static str> {
+        let stop = self.stops.get(id).ok_or("Stop not found.")?;
+        let zone = stop
+            .timezone
+            .0
+            .parse::<Tz>()
+            .map_err(|_| "Invalid time zone.")?;
+        self.move_changes(id, parse_time(time, zone)?, mode)
+    }
+
+    fn move_changes(
+        &self,
+        id: usize,
+        start: DateTime<Utc>,
+        mode: MoveMode,
+    ) -> Result<Vec<MoveChange>, &'static str> {
+        let stop = &self.stops[id];
+        let mut changes = vec![MoveChange::new(id, stop, start)];
+        if let (MoveMode::Shift, Some(old)) = (mode, stop.start) {
+            let delta = start - old;
+            for (other_id, other) in self.stops.iter().enumerate() {
+                if let Some(time) = other.start
+                    && time > old
+                    && day(other, time) == day(stop, old)
+                {
+                    let shifted = time
+                        .checked_add_signed(delta)
+                        .ok_or("Shift is outside the calendar range.")?;
+                    changes.push(MoveChange::new(other_id, other, shifted));
+                }
+            }
+        }
+        Ok(changes)
+    }
+
+    pub fn view(&self) -> serde_json::Value {
+        let mut days = BTreeMap::<String, Vec<_>>::new();
+        let mut backlog = vec![];
+        let mut ordered = self.stops.iter().enumerate().collect::<Vec<_>>();
+        ordered.sort_by_key(|(_, stop)| stop.start);
+        for (id, stop) in ordered {
+            let local = stop.start.map(|time| local_time(stop, time));
+            let value = serde_json::json!({"id": id, "stop": stop, "local": local,
+                "navigation": format!("https://www.google.com/maps/search/?api=1&query={}", url_query(&stop.place))});
+            match stop.start {
+                Some(time) => days.entry(day(stop, time)).or_default().push(value),
+                None => backlog.push(value),
+            }
+        }
+        let mut debts = BTreeMap::<(usize, usize), i64>::new();
+        let bills = self.bills.iter().map(|bill| {
+            for (&from, &amount) in &bill.shares {
+                if from != bill.payer {
+                    *debts.entry((from, bill.payer)).or_default() += amount;
+                }
+            }
+            serde_json::json!({"title": bill.title, "payer": self.people[bill.payer],
+                "total": money(bill.total), "open": money(bill.total - bill.shares.values().sum::<i64>()),
+                "warning": bill.shares.values().sum::<i64>() < bill.total})
+        }).collect::<Vec<_>>();
+        let debts = debts.iter().filter_map(|(&(from, to), &amount)| {
+            let net = amount - debts.get(&(to, from)).copied().unwrap_or(0);
+            (net > 0).then(|| serde_json::json!({"from": self.people[from], "to": self.people[to], "amount": money(net)}))
+        }).collect::<Vec<_>>();
+        let shopping = self
+            .shopping
+            .iter()
+            .enumerate()
+            .map(|(id, item)| {
+                serde_json::json!({"id": id, "title": item.title, "needed": item.needed,
+                "purchased": item.purchased, "remaining": item.needed - item.purchased})
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({"title": self.title, "shopping": shopping, "timezone": self.timezone, "people":self.people,
+            "days": days, "backlog": backlog, "bills": bills, "debts": debts,
+            "total": money(self.bills.iter().map(|bill| bill.total).sum()),
+            "open": money(self.bills.iter().map(|bill| bill.total - bill.shares.values().sum::<i64>()).sum()),
+            "move_default": self.move_default,
+            "suggested_default": self.last_move.filter(|mode| self.consecutive_moves >= 3 && Some(*mode) != self.move_default)})
+    }
+}
+
+#[derive(Serialize)]
+pub struct MoveChange {
+    id: usize,
+    title: String,
+    local: String,
+    start: DateTime<Utc>,
+}
+
+impl MoveChange {
+    fn new(id: usize, stop: &Stop, start: DateTime<Utc>) -> Self {
+        Self {
+            id,
+            title: stop.title.clone(),
+            local: local_time(stop, start),
+            start,
+        }
+    }
+}
+
+fn local_time(stop: &Stop, time: DateTime<Utc>) -> String {
+    let zone = stop.timezone.0.parse::<Tz>().unwrap_or(chrono_tz::UTC);
+    time.with_timezone(&zone)
+        .format("%Y-%m-%dT%H:%M")
+        .to_string()
+}
+
+fn day(stop: &Stop, time: DateTime<Utc>) -> String {
+    local_time(stop, time)[..10].to_owned()
+}
+
+fn money(cents: i64) -> String {
+    let whole = (cents / 100).to_string();
+    let groups = whole
+        .as_bytes()
+        .rchunks(3)
+        .rev()
+        .map(|chunk| std::str::from_utf8(chunk).unwrap())
+        .collect::<Vec<_>>();
+    format!("R$ {},{:02}", groups.join("."), cents % 100)
+}
+
+fn url_query(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+pub fn sample() -> Trip {
+    let zone = chrono_tz::America::Sao_Paulo;
+    let data = [
+        (
+            "Pick up the rental car",
+            "São Paulo, SP",
+            "Drive",
+            Some("2027-02-19T08:30"),
+        ),
+        (
+            "Coffee in Paraty",
+            "Centro Histórico, Paraty, RJ",
+            "Food",
+            Some("2027-02-19T13:30"),
+        ),
+        (
+            "Check in at the pousada",
+            "Jabaquara, Paraty, RJ",
+            "Stay",
+            Some("2027-02-19T16:00"),
+        ),
+        (
+            "Walk to Praia do Sono",
+            "Vila Oratório, Paraty, RJ",
+            "Outdoors",
+            Some("2027-02-20T09:00"),
+        ),
+        (
+            "Browse the bookshops",
+            "Centro Histórico, Paraty, RJ",
+            "Explore",
+            None,
+        ),
+    ];
+    Trip {
+        title: "Costa Verde road trip".into(),
+        timezone: TzName(zone.to_string()),
+        people: ["Bia", "Caio", "Luiza"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        stops: data
+            .into_iter()
+            .map(|(title, place, tag, time)| Stop {
+                title: title.into(),
+                place: place.into(),
+                tag: tag.into(),
+                timezone: TzName(zone.to_string()),
+                start: time.map(|time| parse_time(time, zone).unwrap()),
+                return_to_hotel: false,
+            })
+            .collect(),
+        bills: vec![Bill {
+            title: "Road snacks".into(),
+            payer: 2,
+            total: 5000,
+            shares: BTreeMap::from([(0, 2000), (1, 1500)]),
+        }],
+        shopping: vec![],
+        last_move: None,
+        consecutive_moves: 0,
+        move_default: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_previews_later_stops_on_the_original_local_day() {
+        let mut trip = sample();
+        let following_day = trip.stops[3].start;
+        let preview = trip
+            .preview(1, "2027-02-19T14:00", MoveMode::Shift)
+            .unwrap();
+        assert_eq!(
+            preview.iter().map(|change| change.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(preview[1].local, "2027-02-19T16:30");
+        assert_eq!(
+            local_time(&trip.stops[2], trip.stops[2].start.unwrap()),
+            "2027-02-19T16:00"
+        );
+        trip.apply(Action::Move {
+            id: 1,
+            time: "2027-02-19T14:00".into(),
+            mode: MoveMode::Shift,
+        })
+        .unwrap();
+        assert_eq!(trip.stops[2].start, Some(preview[1].start));
+        assert_eq!(trip.stops[3].start, following_day);
+        assert!(trip.stops[4].start.is_none());
+    }
+
+    #[test]
+    fn three_matching_moves_suggest_a_default() {
+        let mut trip = sample();
+        for minute in ["32", "34", "36"] {
+            trip.apply(Action::Move {
+                id: 0,
+                time: format!("2027-02-19T08:{minute}"),
+                mode: MoveMode::Only,
+            })
+            .unwrap();
+        }
+        assert_eq!(trip.view()["suggested_default"], "only");
+        trip.apply(Action::MoveDefault {
+            mode: Some(MoveMode::Only),
+        })
+        .unwrap();
+        assert_eq!(trip.view()["move_default"], "only");
+        assert!(trip.view()["suggested_default"].is_null());
+    }
+
+    #[test]
+    fn custom_balance_is_unassigned_and_does_not_charge_excluded_payer() {
+        let mut trip = sample();
+        trip.bills.clear();
+        trip.apply(Action::Bill {
+            title: "Groceries".into(),
+            payer: 2,
+            total: "50,00".into(),
+            participants: vec![0, 1],
+            custom: Some(BTreeMap::from([(0, "20".into()), (1, "15".into())])),
+            purchases: BTreeMap::new(),
+        })
+        .unwrap();
+        let view = trip.view();
+        assert_eq!(view["bills"][0]["open"], "R$ 15,00");
+        assert_eq!(view["bills"][0]["warning"], true);
+        assert_eq!(
+            view["debts"],
+            serde_json::json!([
+                {"from":"Bia", "to":"Luiza", "amount":"R$ 20,00"},
+                {"from":"Caio", "to":"Luiza", "amount":"R$ 15,00"},
+            ])
+        );
+    }
+
+    #[test]
+    fn equal_split_accounts_for_every_cent() {
+        let mut trip = sample();
+        trip.apply(Action::Bill {
+            title: "Tolls".into(),
+            payer: 0,
+            total: "1.00".into(),
+            participants: vec![2, 1, 0, 0],
+            custom: None,
+            purchases: BTreeMap::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            trip.bills.last().unwrap().shares,
+            BTreeMap::from([(0, 34), (1, 33), (2, 33)])
+        );
+    }
+
+    #[test]
+    fn partial_checkout_tracks_quantity_and_rejects_overbuying() {
+        let mut trip = sample();
+        trip.apply(Action::AddShoppingItem {
+            title: "Water".into(),
+            quantity: 3,
+        })
+        .unwrap();
+        let checkout = || Action::Bill {
+            title: "Water".into(),
+            payer: 0,
+            total: "10".into(),
+            participants: vec![1],
+            custom: None,
+            purchases: BTreeMap::from([(0, 2)]),
+        };
+        trip.apply(checkout()).unwrap();
+        assert_eq!(trip.view()["shopping"][0]["remaining"], 1);
+        assert!(trip.apply(checkout()).is_err());
+        assert_eq!(trip.bills.len(), 2);
+        assert_eq!(trip.view()["shopping"][0]["purchased"], 2);
+    }
+
+    #[test]
+    fn grouping_uses_each_stops_local_date() {
+        let mut trip = sample();
+        trip.apply(Action::AddStop {
+            title: "Late stop".into(),
+            place: "Rio Branco, AC".into(),
+            tag: "Explore".into(),
+            timezone: "America/Rio_Branco".into(),
+            time: Some("2027-02-18T23:45".into()),
+            return_to_hotel: None,
+        })
+        .unwrap();
+        let view = trip.view();
+        assert_eq!(view["days"]["2027-02-18"][0]["local"], "2027-02-18T23:45");
+        assert_eq!(
+            view["days"]["2027-02-18"][0]["stop"]["start"],
+            "2027-02-19T04:45:00Z"
+        );
+    }
+}

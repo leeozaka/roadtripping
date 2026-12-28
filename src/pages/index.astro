@@ -1,0 +1,253 @@
+---
+import { api } from '../lib/api';
+import '../styles.css';
+
+let message = '';
+let changes = [];
+let pending: FormData | undefined;
+let trip;
+const sections = ['itinerary', 'expenses', 'travelers', 'settings'];
+const requestedSection = Astro.url.searchParams.get('view') ?? 'itinerary';
+const active = sections.includes(requestedSection) ? requestedSection : 'itinerary';
+Astro.response.headers.set('Cache-Control', 'no-store');
+
+try {
+  if (Astro.request.method === 'POST') {
+    const form = await Astro.request.formData();
+    const { action, ...fields } = Object.fromEntries(form);
+    if (action === 'preview') {
+      const query = new URLSearchParams({
+        id: String(fields.id), time: String(fields.time), mode: String(fields.mode),
+      });
+      const response = await api('/trip/move-preview?' + query);
+      const data = await response.json();
+      if (response.ok) {
+        changes = data;
+        pending = form;
+      } else {
+        message = data.error;
+      }
+    } else {
+      const payload: Record<string, unknown> = { action, ...fields };
+      if (action === 'move') payload.id = Number(fields.id);
+      if (action === 'move_default') payload.mode = fields.mode || null;
+      if (action === 'add_shopping_item') payload.quantity = Number(fields.quantity);
+      if (action === 'bill') {
+        payload.payer = Number(fields.payer);
+        payload.participants = form.getAll('participants').map(Number);
+        delete payload.split;
+        const purchaseFields = Object.entries(fields).filter(([key]) => key.startsWith('purchase-'));
+        payload.purchases = Object.fromEntries(purchaseFields
+          .filter(([, value]) => value !== '')
+          .map(([key, value]) => [key.slice(9), Number(value)]));
+        for (const [key] of purchaseFields) delete payload[key];
+        const shares = Object.entries(fields).filter(([key]) => key.startsWith('share-'));
+        for (const [key] of shares) delete payload[key];
+        if (fields.split === 'custom') {
+          payload.custom = Object.fromEntries(shares
+            .filter(([key, value]) => form.getAll('participants').includes(key.slice(6)) && value !== '')
+            .map(([key, value]) => [key.slice(6), value]));
+        }
+      }
+      const response = await api('/trip/actions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (response.ok) return Astro.redirect(`/?view=${active}`, 303);
+      message = (await response.json()).error ?? 'Check the submitted values and try again.';
+    }
+  }
+  const response = await api('/trip');
+  if (!response.ok) throw new Error('Trip unavailable');
+  trip = await response.json();
+} catch {
+  Astro.response.status = 503;
+  message = 'Trip data is temporarily unavailable. Try again shortly.';
+}
+
+const labels: Record<string, string> = { itinerary: 'Itinerary', expenses: 'Expenses', travelers: 'Travelers', settings: 'Settings' };
+const icons: Record<string, string> = { itinerary: '◷', expenses: '◉', travelers: '♧', settings: '⚙' };
+const dayLabel = (day: string) => new Intl.DateTimeFormat('en', {
+  weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC',
+}).format(new Date(day + 'T00:00:00Z'));
+const zones = ['America/Sao_Paulo', 'America/Manaus', 'America/Rio_Branco', 'America/Noronha'];
+const tags = ['Drive', 'Food', 'Stay', 'Outdoors', 'Explore'];
+const modes = [['', 'Ask each time'], ['only', 'Move only this stop'], ['shift', 'Shift later stops on the same day']];
+const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
+---
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#13362e" />
+  <title>{labels[active]} · Roadtripping</title>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Roadtripping home"><span class="brand-icon">↗</span> Roadtripping</a>
+    <nav aria-label="Trip workspace">
+      {sections.map(section => <a href={`/?view=${section}`} aria-current={active === section ? 'page' : undefined}>
+        <span aria-hidden="true">{icons[section]}</span>{labels[section]}
+      </a>)}
+    </nav>
+    <div class="trip-note"><span class="dot"></span> Demo workspace</div>
+  </aside>
+
+  <main>
+    <header class="hero">
+      <p class="eyebrow">BRAZIL <span>·</span> ROAD TRIP</p>
+      <h1>{trip?.title ?? 'Roadtripping'}</h1>
+      {trip && <div class="hero-details"><span>{trip.people.length} travelers</span><span>{days.length} planned days</span></div>}
+    </header>
+
+    {message && <p class="notice" role="alert">{message}</p>}
+    {trip && active === 'itinerary' && <div class="content-grid">
+      <section>
+        <div class="section-head"><h2>Itinerary</h2><span class="muted">Local time at each stop</span></div>
+        {pending && <section class="panel preview" aria-label="Move preview">
+          <h3>Preview new times</h3>
+          <ul>{changes.map(change => <li><strong>{change.title}</strong> · {dayLabel(change.local.slice(0, 10))} at {change.local.slice(11)}</li>)}</ul>
+          <form method="post" class="actions">
+            <input type="hidden" name="action" value="move" />
+            {['id', 'time', 'mode'].map(key => <input type="hidden" name={key} value={String(pending?.get(key))} />)}
+            <button>Confirm move</button><a href="/">Cancel</a>
+          </form>
+        </section>}
+        {trip.suggested_default && <form class="panel preview" method="post">
+          <p>Use {trip.suggested_default === 'shift' ? 'same-day shifting' : 'single-stop moves'} by default?</p>
+          <input type="hidden" name="action" value="move_default" />
+          <input type="hidden" name="mode" value={trip.suggested_default} />
+          <button>Save default</button>
+        </form>}
+        {days.map(([day, stops]) => <section class="day">
+          <h3>{dayLabel(day)}</h3>
+          {stops.map(({id, stop, local, navigation}) => <article class="stop">
+            <time datetime={stop.start}>{local.slice(11)}</time>
+            <div class="stop-main">
+              <span class={`tag tag-${stop.tag.toLowerCase()}`}>{stop.tag}</span>
+              <h4>{stop.title}</h4>
+              <a href={navigation} target="_blank" rel="noreferrer">{stop.place} ↗</a>
+              {stop.return_to_hotel && <p class="muted">Return to the hotel afterward</p>}
+              <details><summary>Move stop</summary>
+                <form method="post" class="fields">
+                  <input type="hidden" name="action" value="preview" />
+                  <input type="hidden" name="id" value={id} />
+                  <label>New time<input required type="datetime-local" name="time" value={local} /></label>
+                  <label>How to move<select name="mode">{modes.slice(1).map(([value,label]) => <option value={value} selected={value === (trip.move_default ?? 'only')}>{label}</option>)}</select></label>
+                  <button>Preview move</button>
+                </form>
+              </details>
+            </div>
+          </article>)}
+        </section>)}
+        <section class="day">
+          <h3>Ideas for later</h3>
+          {!trip.backlog.length && <p class="muted">Save a stop without a time to add it here.</p>}
+          {trip.backlog.map(({id, stop, navigation}) => <article class="stop">
+            <span class="muted">—</span>
+            <div class="stop-main">
+              <span class="tag">{stop.tag}</span><h4>{stop.title}</h4>
+              <a href={navigation} target="_blank" rel="noreferrer">{stop.place} ↗</a>
+              <details><summary>Schedule stop</summary><form method="post" class="fields">
+                <input type="hidden" name="action" value="preview" />
+                <input type="hidden" name="id" value={id} />
+                <input type="hidden" name="mode" value="only" />
+                <label>Local start<input required type="datetime-local" name="time" /></label>
+                <button>Preview schedule</button>
+              </form></details>
+            </div>
+          </article>)}
+        </section>
+      </section>
+      <section class="panel sidebar-panel">
+        <h2>Add a stop</h2>
+        <form method="post" class="fields">
+          <input type="hidden" name="action" value="add_stop" />
+          <label>Name<input name="title" required maxlength="160" placeholder="Lunch in Paraty" /></label>
+          <label>Place or address<input name="place" required maxlength="160" placeholder="Centro Histórico, Paraty" /></label>
+          <label>Category<select name="tag">{tags.map(tag => <option>{tag}</option>)}</select></label>
+          <label>Local start <span class="muted">(optional)</span><input name="time" type="datetime-local" /></label>
+          <label>Time zone<select name="timezone">{zones.map(zone => <option value={zone}>{zone.replaceAll('_', ' ')}</option>)}</select></label>
+          <label class="check"><input type="checkbox" name="return_to_hotel" /> Return to the hotel afterward</label>
+          <button>Add stop</button>
+        </form>
+      </section>
+    </div>}
+
+    {trip && active === 'expenses' && <div class="content-grid">
+      <section>
+        <div class="section-head"><h2>Paid bills</h2></div>
+        <div class="totals">
+          <div class="panel"><span>Total paid</span><strong>{trip.total}</strong></div>
+          <div class="panel"><span>Still open</span><strong>{trip.open}</strong></div>
+        </div>
+        <div class="panel list">
+          {trip.bills.map(bill => <article>
+            <div><h3>{bill.title}</h3><p class="muted">Paid by {bill.payer}</p>
+            {bill.warning && <p class="bill-warning">⚠ {bill.open} still open</p>}</div>
+            <strong>{bill.total}</strong>
+          </article>)}
+        </div>
+        <h2 class="subsection">Shopping list</h2>
+        <div class="panel list">
+          {trip.shopping.map(item => <article><strong>{item.title}</strong><span>{item.purchased} of {item.needed} bought</span></article>)}
+          <form method="post" class="fields">
+            <input type="hidden" name="action" value="add_shopping_item" />
+            <label>Item<input name="title" required maxlength="160" placeholder="Water" /></label>
+            <label>Quantity needed<input name="quantity" required type="number" min="1" max="10000" value="1" /></label>
+            <button>Add to shopping list</button>
+          </form>
+        </div>
+        <h2 class="subsection">Who owes whom</h2>
+        <div class="panel list">
+          {trip.debts.length ? trip.debts.map(debt => <article><span>{debt.from} owes {debt.to}</span><strong>{debt.amount}</strong></article>) : <p>No assigned balances.</p>}
+        </div>
+      </section>
+      <section class="panel sidebar-panel">
+        <h2>Record a bill</h2>
+        <form method="post" class="fields">
+          <input type="hidden" name="action" value="bill" />
+          <label>Description<input name="title" maxlength="160" required placeholder="Groceries" /></label>
+          <label>Total (BRL)<input name="total" required inputmode="decimal" placeholder="50,00" /></label>
+          <label>Paid by<select name="payer">{trip.people.map((name, id) => <option value={id}>{name}</option>)}</select></label>
+          <label>Split<select name="split"><option value="equal">Equal shares</option><option value="custom">Custom amounts</option></select></label>
+          <fieldset><legend>Participants</legend>
+            {trip.people.map((name, id) => <div class="participant"><label class="check"><input type="checkbox" name="participants" value={id} checked />{name}</label>
+              <input name={`share-${id}`} aria-label={`Custom amount for ${name}`} inputmode="decimal" placeholder="0,00" /></div>)}
+          </fieldset>
+          <p class="muted">Custom amounts can leave part of the bill open.</p>
+          {trip.shopping.some(item => item.remaining > 0) && <fieldset>
+            <legend>Items bought with this bill</legend>
+            {trip.shopping.filter(item => item.remaining > 0).map(item => <label>
+              {item.title} ({item.remaining} left)
+              <input type="number" name={`purchase-${item.id}`} min="0" max={item.remaining} placeholder="0" />
+            </label>)}
+          </fieldset>}
+          <button>Record bill</button>
+        </form>
+      </section>
+    </div>}
+
+    {trip && active === 'travelers' && <div class="content-grid">
+      <section><div class="section-head"><h2>Travelers</h2></div>
+        <div class="panel list">{trip.people.map(name => <article class="traveler"><span class="avatar" aria-hidden="true">{name.slice(0, 1)}</span><strong>{name}</strong></article>)}</div>
+      </section>
+      <section class="panel sidebar-panel"><h2>Add a companion</h2>
+        <form method="post" class="fields"><input type="hidden" name="action" value="add_person" />
+          <label>Name<input name="name" maxlength="160" required /></label><button>Add companion</button>
+        </form>
+      </section>
+    </div>}
+
+    {trip && active === 'settings' && <section class="panel settings">
+      <h2>Scheduling preferences</h2>
+      <form method="post" class="fields"><input type="hidden" name="action" value="move_default" />
+        <label>Default when moving a stop<select name="mode">{modes.map(([value,label]) => <option value={value} selected={value === (trip.move_default ?? '')}>{label}</option>)}</select></label>
+        <button>Save preference</button>
+      </form>
+    </section>}
+  </main>
+</body>
+</html>

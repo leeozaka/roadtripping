@@ -1,0 +1,113 @@
+mod domain;
+
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use domain::{Action, MoveMode, Trip};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{PgPool, postgres::PgPoolOptions, types::Json as DbJson};
+
+type ApiResult = Result<Json<Value>, ApiError>;
+
+enum ApiError {
+    Invalid(&'static str),
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            Self::Invalid(message) => (StatusCode::UNPROCESSABLE_ENTITY, message),
+            Self::Database(error) => {
+                tracing::warn!(kind = "database", error = %error, "Trip request failed");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Trip storage is temporarily unavailable.",
+                )
+            }
+        };
+        (status, Json(json!({"error": message}))).into_response()
+    }
+}
+
+async fn trip(State(pool): State<PgPool>) -> ApiResult {
+    let DbJson(trip) =
+        sqlx::query_scalar::<_, DbJson<Trip>>("SELECT data FROM demo_trip WHERE id = 1")
+            .fetch_one(&pool)
+            .await?;
+    Ok(Json(trip.view()))
+}
+
+async fn act(State(pool): State<PgPool>, Json(action): Json<Action>) -> ApiResult {
+    let mut transaction = pool.begin().await?;
+    let DbJson(mut trip) =
+        sqlx::query_scalar::<_, DbJson<Trip>>("SELECT data FROM demo_trip WHERE id = 1 FOR UPDATE")
+            .fetch_one(&mut *transaction)
+            .await?;
+    trip.apply(action).map_err(ApiError::Invalid)?;
+    sqlx::query("UPDATE demo_trip SET data = $1 WHERE id = 1")
+        .bind(DbJson(&trip))
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(Json(trip.view()))
+}
+
+#[derive(Deserialize)]
+struct Preview {
+    id: usize,
+    time: String,
+    mode: MoveMode,
+}
+
+async fn preview(State(pool): State<PgPool>, Query(input): Query<Preview>) -> ApiResult {
+    let DbJson(trip) =
+        sqlx::query_scalar::<_, DbJson<Trip>>("SELECT data FROM demo_trip WHERE id = 1")
+            .fetch_one(&pool)
+            .await?;
+    let changes = trip
+        .preview(input.id, &input.time, input.mode)
+        .map_err(ApiError::Invalid)?;
+    Ok(Json(json!(changes)))
+}
+
+async fn health(State(pool): State<PgPool>) -> ApiResult {
+    sqlx::query("SELECT 1").execute(&pool).await?;
+    Ok(Json(json!({"status": "ok"})))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt().json().init();
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&std::env::var("DATABASE_URL")?)
+        .await?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS demo_trip (id integer PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)")
+        .execute(&pool).await?;
+    sqlx::query("INSERT INTO demo_trip (id, data) VALUES (1, $1) ON CONFLICT DO NOTHING")
+        .bind(DbJson(domain::sample()))
+        .execute(&pool)
+        .await?;
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/trip", get(trip))
+        .route("/trip/actions", post(act))
+        .route("/trip/move-preview", get(preview))
+        .with_state(pool);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:4100").await?;
+    tracing::info!("Roadtripping demo API listening on 127.0.0.1:4100");
+    axum::serve(listener, app).await?;
+    Ok(())
+}

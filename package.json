@@ -1,0 +1,20 @@
+{
+  "name": "roadtripping",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "cargo test --manifest-path backend/Cargo.toml",
+    "dev": "astro dev",
+    "build": "astro build",
+    "start": "node dist/server/entry.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leeozaka/roadtripping.git"
+  },
+  "type": "module",
+  "dependencies": {
+    "@astrojs/node": "^11.2.2",
+    "astro": "^7.5.3"
+  },
+  "private": true
+}
