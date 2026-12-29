@@ -85,7 +85,7 @@ try {
           if (!uploadTooLarge) payload.photo = Buffer.from(await photo.arrayBuffer()).toString('base64');
         }
       }
-      if (action === 'move') payload.id = Number(fields.id);
+      if (action === 'move' || action === 'move_to_ideas') payload.id = Number(fields.id);
       if (action === 'record_repayment') {
         payload.from = Number(fields.from);
         payload.to = Number(fields.to);
@@ -286,6 +286,11 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
                   <label>New time<input required type="datetime-local" name="time" value={local} /></label>
                   <label>How to move<select name="mode">{modes.slice(1).map(([value,label]) => <option value={value} selected={value === (trip.move_default ?? 'only')}>{label}</option>)}</select></label>
                   <button>Preview move</button>
+                </form>
+                <form method="post" class="fields">
+                  <input type="hidden" name="action" value="move_to_ideas" />
+                  <input type="hidden" name="id" value={id} />
+                  <button>Move to Ideas</button>
                 </form>
               </details>
             </div>

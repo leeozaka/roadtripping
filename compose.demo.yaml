@@ -1,0 +1,14 @@
+name: roadtripping-demo
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: roadtripping
+      POSTGRES_PASSWORD: roadtripping-dev
+      POSTGRES_DB: roadtripping
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - roadtripping-dev:/var/lib/postgresql/data
+volumes:
+  roadtripping-dev:

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-docker compose up -d --wait db
+docker compose -f compose.demo.yaml up -d --wait db
 DATABASE_URL=postgres://roadtripping:roadtripping-dev@127.0.0.1:54329/roadtripping \
   backend/target/debug/roadtripping-api &
 api_pid=$!

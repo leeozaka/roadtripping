@@ -7,7 +7,8 @@
     "build": "astro build",
     "start": "node dist/server/entry.mjs",
     "watch:health": "node scripts/watch-health.mjs",
-    "test:watcher": "node --test scripts/watch-health.test.mjs"
+    "test:watcher": "node --test scripts/watch-health.test.mjs",
+    "uipro": "uipro"
   },
   "repository": {
     "type": "git",
@@ -24,5 +25,8 @@
     "maplibre-gl": "^6.23.1",
     "openid-client": "^6.9.1"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "ui-ux-pro-max-cli": "2.15.0"
+  }
 }

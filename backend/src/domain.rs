@@ -174,6 +174,9 @@ pub enum Action {
         time: String,
         mode: MoveMode,
     },
+    MoveToIdeas {
+        id: usize,
+    },
     MoveDefault {
         mode: Option<MoveMode>,
     },
@@ -554,6 +557,10 @@ impl Trip {
                     1
                 };
                 self.last_move = Some(mode);
+            }
+            Action::MoveToIdeas { id } => {
+                let stop = self.stops.get_mut(id).ok_or("Stop not found.")?;
+                stop.start = None;
             }
             Action::MoveDefault { mode } => {
                 self.move_default = mode;
@@ -984,6 +991,37 @@ pub fn sample() -> Trip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_a_stop_to_ideas_preserves_its_id_and_removes_it_from_the_route() {
+        let mut trip = sample();
+        let id = 0;
+        let now = trip.stops[id].start.unwrap();
+        let mut expected = serde_json::to_value(&trip.stops[id]).unwrap();
+        expected["start"] = serde_json::Value::Null;
+        assert_eq!(trip.view_at(now)["routes"]["next"]["id"], id);
+
+        trip.apply_as(Action::MoveToIdeas { id }, 0).unwrap();
+
+        let view = trip.view_at(now);
+        let idea = view["backlog"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap();
+        assert_eq!(idea["stop"], expected);
+        assert_ne!(view["routes"]["next"]["id"], id);
+        for route in view["routes"]["days"].as_object().unwrap().values() {
+            assert!(
+                route["stops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|stop| stop["id"] != id)
+            );
+        }
+    }
 
     #[test]
     fn shift_previews_later_stops_on_the_original_local_day() {

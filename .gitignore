@@ -1,7 +1,23 @@
-node_modules/
-dist/
-.astro/
-backend/target/
+# Private, local and generated
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.log
+node_modules/
+.astro/
+dist/
+target/
+coverage/
+playwright-report/
+test-results/
+.DS_Store
+Thumbs.db
+# Project copies are installed from tooling/
+.codex/
+.agents/
+
 .roadtripping-watcher.json
 .roadtripping-watcher.json.*.tmp

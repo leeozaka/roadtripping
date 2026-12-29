@@ -1,6 +1,34 @@
 # Roadtripping
 
-A Brazil-first web app for planning road trips and sharing expenses. The development demo opens a sample trip along the Costa Verde.
+Plan stops, share a shopping list and settle expenses with your group. [Try the web preview](docs/preview.html) or [walk through a sample weekend](docs/product.md).
+
+The repository includes a runnable Astro and Rust demo, the product plan, and the Windows development setup. Use fictional data while the release checks are pending.
+
+After a project skill changes, run `.\setup.ps1 -Activate` and open a fresh session.
+
+## Start on Windows
+
+From the project root, run the inventory and static checks.
+
+```powershell
+.\setup.ps1
+node --test scripts/project.test.mjs
+```
+
+Review [setup instructions](docs/setup.md) and the [project tools](tooling/README.md). In a regular PowerShell terminal run `.\setup.ps1 -InitGit -Activate -Install`. Finish the MSVC and Docker Desktop setup, reopen the terminal, then run `.\setup.ps1 -StartDb`. The second command generates local credentials and tests a restricted PostgreSQL login. Open a new trusted session to discover the agents and skills.
+
+## Reading order
+
+| If you are deciding… | Start here |
+|---|---|
+| What belongs in the first release | [Product and acceptance scenarios](docs/product.md) · [Question book](docs/questions.md) |
+| How the app should feel | [Responsive web design](docs/design.md) · [Review evidence](docs/research.md) |
+| What to build first | [Implementation guide](docs/implementation.md) · [Windows setup](docs/setup.md) |
+| How the backend and clients interact | [Architecture, API, cache and data model](docs/architecture.md) · [Security requirements](SECURITY.md) |
+| How to verify a bill | [Accounting rules and examples](docs/money.md) · [Golden trip data](fixtures/money.json) |
+| How to delegate work | [AGENTS.md](AGENTS.md) · [Operating guide](docs/agents.md) · [Role definitions](tooling/codex/agents/) |
+
+The implementation guide defines the remaining release checks, including the restricted database role and the private trip walkthrough.
 
 ## Run the demo
 
@@ -13,7 +41,7 @@ cargo build --locked --manifest-path backend/Cargo.toml
 ./scripts/run-demo.sh
 ```
 
-Open [the demo](http://localhost:3000). The web and API health checks are at `/health`. The Rust API listens on loopback, and Docker Compose publishes PostgreSQL on loopback port 54329. The demo uses a shared sample trip with no sign-in. Use sample data and run it locally or behind a private preview.
+Open the demo at http://localhost:3000. The web and API health checks are at `/health`. The Rust API listens on loopback, and Docker Compose publishes PostgreSQL on loopback port 54329. The demo uses a shared sample trip with no sign-in. Use sample data and run it locally or behind a private preview.
 
 ```sh
 npm test

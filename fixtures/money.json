@@ -1,0 +1,99 @@
+{
+  "currency": "BRL",
+  "people": [
+    "A",
+    "B",
+    "C",
+    "D"
+  ],
+  "requested": 3,
+  "openBill": {
+    "paid": 5000,
+    "shares": { "B": 2000, "C": 1500 },
+    "open": 1500,
+    "suggestedToPayer": 3500,
+    "afterAssignedSharesRepaid": { "A": 1500, "B": 0, "C": 0, "D": 0, "unassigned": -1500 }
+  },
+  "customExample": {
+    "payer": "A",
+    "total": 1001,
+    "shares": { "B": 700, "C": 301 },
+    "balances": [1001, -700, -301, 0],
+    "incompleteShares": { "B": 700, "C": 300 },
+    "unassigned": 1
+  },
+  "steps": [
+    {
+      "payer": "A",
+      "quantity": 2,
+      "total": 1001,
+      "shares": {
+        "B": 501,
+        "C": 500
+      },
+      "remaining": 1,
+      "balances": [
+        1001,
+        -501,
+        -500,
+        0
+      ],
+      "spend": 1001
+    },
+    {
+      "payer": "D",
+      "quantity": 1,
+      "total": 500,
+      "shares": {
+        "A": 125,
+        "B": 125,
+        "C": 125,
+        "D": 125
+      },
+      "remaining": 0,
+      "balances": [
+        876,
+        -626,
+        -625,
+        375
+      ],
+      "spend": 1501
+    },
+    {
+      "from": "B",
+      "to": "A",
+      "amount": 626,
+      "balances": [
+        250,
+        0,
+        -625,
+        375
+      ],
+      "spend": 1501
+    },
+    {
+      "from": "C",
+      "to": "A",
+      "amount": 250,
+      "balances": [
+        0,
+        0,
+        -375,
+        375
+      ],
+      "spend": 1501
+    },
+    {
+      "from": "C",
+      "to": "D",
+      "amount": 375,
+      "balances": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "spend": 1501
+    }
+  ]
+}
