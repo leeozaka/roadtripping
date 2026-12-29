@@ -3,6 +3,7 @@ use crate::{
     domain::{Action, MoveMode, Trip, required},
     identity::{Identity, Keycloak},
     photo_response,
+    view_cache::{ViewCache, ViewKey},
 };
 use axum::{
     Json, Router,
@@ -11,6 +12,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
@@ -19,6 +21,7 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
 struct WorkspaceState {
     pool: PgPool,
     keycloak: Keycloak,
+    cache: ViewCache,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -45,7 +48,11 @@ impl Preferences {
     }
 }
 
-pub async fn router(pool: PgPool, keycloak: Keycloak) -> Result<Router, sqlx::Error> {
+pub async fn router(
+    pool: PgPool,
+    keycloak: Keycloak,
+    cache: ViewCache,
+) -> Result<Router, sqlx::Error> {
     sqlx::raw_sql(include_str!("../data/workspaces.sql"))
         .execute(&pool)
         .await?;
@@ -61,7 +68,11 @@ pub async fn router(pool: PgPool, keycloak: Keycloak) -> Result<Router, sqlx::Er
         .route("/workspaces/{id}/move-preview", get(preview))
         .route("/workspaces/{id}/invitations", post(invite))
         .route("/workspaces/{id}/join", post(join))
-        .with_state(WorkspaceState { pool, keycloak }))
+        .with_state(WorkspaceState {
+            pool,
+            keycloak,
+            cache,
+        }))
 }
 
 #[derive(Serialize)]
@@ -153,22 +164,53 @@ async fn trip(
     State(state): State<WorkspaceState>,
     Path(id): Path<i64>,
     headers: HeaderMap,
-) -> ApiResult {
+) -> Result<Response, ApiError> {
     let identity = state.authenticate(&headers).await?;
-    let (DbJson(mut trip), person, DbJson(preferences)) = sqlx::query_as::<_, MemberTrip>(
-        "SELECT t.data, m.person_id, m.preferences FROM workspaces t
+    let (person, revision) = sqlx::query_as::<_, (i32, i64)>(
+        "SELECT m.person_id, t.revision FROM workspaces t
          JOIN workspace_members m ON m.workspace_id = t.id WHERE t.id = $1 AND m.subject = $2",
     )
     .bind(id)
-    .bind(identity.subject)
+    .bind(&identity.subject)
     .fetch_optional(&state.pool)
     .await?
     .ok_or(ApiError::NotFound)?;
+    if let Some(response) = state.cache.get(
+        ViewKey::Workspace {
+            id,
+            person,
+            revision,
+        },
+        Utc::now(),
+    ) {
+        return Ok(response);
+    }
+
+    // The document and its revision must come from the same snapshot on a cache miss.
+    let (DbJson(mut trip), person, DbJson(preferences), revision) =
+        sqlx::query_as::<_, (DbJson<Trip>, i32, DbJson<Preferences>, i64)>(
+            "SELECT t.data, m.person_id, m.preferences, t.revision FROM workspaces t
+             JOIN workspace_members m ON m.workspace_id = t.id WHERE t.id = $1 AND m.subject = $2",
+        )
+        .bind(id)
+        .bind(identity.subject)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     preferences.load(&mut trip);
-    let mut view = trip.view();
+    let now = Utc::now();
+    let mut view = trip.view_at(now);
     view["travelers"] = json!(trip.traveler_profiles(Some(person as usize)));
     view["viewer"] = json!({"person_id":person, "creator":person as usize == trip.owner});
-    Ok(Json(view))
+    Ok(state.cache.insert(
+        ViewKey::Workspace {
+            id,
+            person,
+            revision,
+        },
+        view,
+        trip.next_start(now),
+    ))
 }
 
 async fn photo(
@@ -230,7 +272,7 @@ async fn save_trip(
     id: i64,
     trip: &Trip,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE workspaces SET data = $2 WHERE id = $1")
+    sqlx::query("UPDATE workspaces SET data = $2, revision = revision + 1 WHERE id = $1")
         .bind(id)
         .bind(DbJson(trip))
         .execute(&mut **transaction)

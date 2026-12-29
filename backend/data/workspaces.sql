@@ -29,3 +29,5 @@ CREATE TABLE IF NOT EXISTS workspace_accounts (
     consented_at timestamptz,
     deleted_at timestamptz
 );
+
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0;

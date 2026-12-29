@@ -30,7 +30,7 @@ npm test
 
 Repayments reserve the recorded amount while awaiting review. Confirmation reduces the assigned balance. The demo lets you simulate the recipient confirming, or the creator confirming for an unregistered companion.
 
-Remaining infrastructure work includes shared-cache invalidation. The MVP uses sample routes and documents options for live routing. The development demo uses one PostgreSQL document for the sample trip.
+The MVP uses sample routes and documents options for live routing. The development demo uses one PostgreSQL document for the sample trip.
 
 ## Brazil map and routing
 
@@ -85,3 +85,9 @@ The public web `/health` checks the local API, PostgreSQL, and Keycloak discover
 Configure Alertmanager to route `alertname=RoadtrippingUnavailable` to the development team and enable resolved notifications for that receiver. The watcher refreshes active alerts and retries failed deliveries. It writes incident and recovery events to standard output and optionally exports them to OpenTelemetry. Its log records contain the configured target, event name, and message. Use a supervisor to restart the watcher itself. Investigate outages and recover services manually.
 
 On an alert, check web and API response status, PostgreSQL readiness, and the configured Keycloak issuer. Check the app service logs for database or identity warnings. Confirm recovery from the external watcher after checking the restored service. Route alerts and retain operational logs according to the deployment team's settings.
+
+## Trip view cache
+
+The Rust API shares a bounded in-memory cache across requests within each process. A cached trip view is keyed by the trip revision and traveler, and reused for up to 15 seconds. Each request still checks Keycloak and current PostgreSQL membership before using the cache. The application sends private, no-store responses to browsers.
+
+Trip updates advance the PostgreSQL revision in the same transaction, so the next request sees the update even when it is served by a different API process. A view is refreshed sooner when its next scheduled stop has passed. Photos, move previews, authentication, and invitations use their normal uncached paths.

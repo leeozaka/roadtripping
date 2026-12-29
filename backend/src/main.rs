@@ -2,6 +2,7 @@ mod domain;
 mod identity;
 mod profile;
 mod routes;
+mod view_cache;
 mod workspaces;
 
 use axum::{
@@ -12,10 +13,12 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::Utc;
 use domain::{Action, MoveMode, Trip};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions, types::Json as DbJson};
+use view_cache::{ViewCache, ViewKey};
 
 type ApiResult = Result<Json<Value>, ApiError>;
 
@@ -65,14 +68,30 @@ impl IntoResponse for ApiError {
     }
 }
 
-async fn trip(State(pool): State<PgPool>) -> ApiResult {
-    let DbJson(trip) =
-        sqlx::query_scalar::<_, DbJson<Trip>>("SELECT data FROM demo_trip WHERE id = 1")
-            .fetch_one(&pool)
-            .await?;
-    let mut view = trip.view();
+#[derive(Clone)]
+struct DemoState {
+    pool: PgPool,
+    cache: ViewCache,
+}
+
+async fn trip(State(state): State<DemoState>) -> Result<Response, ApiError> {
+    let revision = sqlx::query_scalar::<_, i64>("SELECT revision FROM demo_trip WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await?;
+    if let Some(response) = state.cache.get(ViewKey::Demo(revision), Utc::now()) {
+        return Ok(response);
+    }
+    let (DbJson(trip), revision) = sqlx::query_as::<_, (DbJson<Trip>, i64)>(
+        "SELECT data, revision FROM demo_trip WHERE id = 1",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let now = Utc::now();
+    let mut view = trip.view_at(now);
     view["travelers"] = json!(trip.traveler_profiles(None));
-    Ok(Json(view))
+    Ok(state
+        .cache
+        .insert(ViewKey::Demo(revision), view, trip.next_start(now)))
 }
 
 fn photo_response(photo: Option<String>) -> Result<Response, ApiError> {
@@ -91,27 +110,27 @@ fn photo_response(photo: Option<String>) -> Result<Response, ApiError> {
 }
 
 async fn demo_photo(
-    State(pool): State<PgPool>,
+    State(state): State<DemoState>,
     Path(person): Path<u32>,
 ) -> Result<Response, ApiError> {
     let photo = sqlx::query_scalar::<_, Option<String>>(
         "SELECT data->'profiles'->$1->>'photo' FROM demo_trip WHERE id = 1",
     )
     .bind(person.to_string())
-    .fetch_optional(&pool)
+    .fetch_optional(&state.pool)
     .await?
     .flatten();
     photo_response(photo)
 }
 
-async fn act(State(pool): State<PgPool>, Json(action): Json<Action>) -> ApiResult {
-    let mut transaction = pool.begin().await?;
+async fn act(State(state): State<DemoState>, Json(action): Json<Action>) -> ApiResult {
+    let mut transaction = state.pool.begin().await?;
     let DbJson(mut trip) =
         sqlx::query_scalar::<_, DbJson<Trip>>("SELECT data FROM demo_trip WHERE id = 1 FOR UPDATE")
             .fetch_one(&mut *transaction)
             .await?;
     trip.apply(action).map_err(ApiError::Invalid)?;
-    sqlx::query("UPDATE demo_trip SET data = $1 WHERE id = 1")
+    sqlx::query("UPDATE demo_trip SET data = $1, revision = revision + 1 WHERE id = 1")
         .bind(DbJson(&trip))
         .execute(&mut *transaction)
         .await?;
@@ -126,10 +145,10 @@ struct Preview {
     mode: MoveMode,
 }
 
-async fn preview(State(pool): State<PgPool>, Query(input): Query<Preview>) -> ApiResult {
+async fn preview(State(state): State<DemoState>, Query(input): Query<Preview>) -> ApiResult {
     let DbJson(trip) =
         sqlx::query_scalar::<_, DbJson<Trip>>("SELECT data FROM demo_trip WHERE id = 1")
-            .fetch_one(&pool)
+            .fetch_one(&state.pool)
             .await?;
     let changes = trip
         .preview(input.id, &input.time, input.mode)
@@ -177,10 +196,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&std::env::var("DATABASE_URL")?)
         .await?;
     let keycloak = identity::Keycloak::from_env()?;
+    let cache = ViewCache::new();
     let app = match keycloak.clone() {
-        Some(keycloak) => workspaces::router(pool.clone(), keycloak).await?,
+        Some(keycloak) => workspaces::router(pool.clone(), keycloak, cache).await?,
         None => {
             sqlx::query("CREATE TABLE IF NOT EXISTS demo_trip (id integer PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)")
+                .execute(&pool).await?;
+            sqlx::query("ALTER TABLE demo_trip ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0")
                 .execute(&pool).await?;
             sqlx::query("INSERT INTO demo_trip (id, data) VALUES (1, $1) ON CONFLICT DO NOTHING")
                 .bind(DbJson(domain::sample())).execute(&pool).await?;
@@ -189,7 +211,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .route("/trip/actions", post(act))
                 .route("/trip/travelers/{person}/photo", get(demo_photo))
                 .route("/trip/move-preview", get(preview))
-                .with_state(pool.clone())
+                .with_state(DemoState { pool: pool.clone(), cache })
         }
     }.merge(Router::new().route("/health", get(health)).with_state(HealthState { pool, keycloak }));
     let port =

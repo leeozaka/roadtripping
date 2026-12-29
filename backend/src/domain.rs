@@ -687,7 +687,19 @@ impl Trip {
         amounts
     }
 
+    pub fn next_start(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.stops
+            .iter()
+            .filter_map(|stop| stop.start)
+            .filter(|start| *start >= now)
+            .min()
+    }
+
     pub fn view(&self) -> serde_json::Value {
+        self.view_at(Utc::now())
+    }
+
+    pub fn view_at(&self, now: DateTime<Utc>) -> serde_json::Value {
         let mut days = BTreeMap::<String, Vec<_>>::new();
         let mut backlog = vec![];
         let mut ordered = self.stops.iter().enumerate().collect::<Vec<_>>();
@@ -742,7 +754,7 @@ impl Trip {
             .collect::<Vec<_>>();
         let hotel = self.hotel.and_then(|id| self.places.get(id));
         serde_json::json!({"title": self.title, "shopping": shopping, "timezone": self.timezone, "people":self.people,"account_holders":self.account_holders,
-            "days": days, "backlog": backlog, "bills": bills, "debts": debts, "repayments": repayments, "routes": routes::view(&self.stops, hotel, Utc::now()),
+            "days": days, "backlog": backlog, "bills": bills, "debts": debts, "repayments": repayments, "routes": routes::view(&self.stops, hotel, now),
             "places": places, "hotel_id": self.hotel,
             "total": money(self.bills.iter().map(|bill| bill.total).sum()),
             "open": money(self.bills.iter().map(|bill| bill.total - bill.shares.values().sum::<i64>()).sum()),
