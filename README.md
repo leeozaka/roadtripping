@@ -25,7 +25,7 @@ npm test
 - Preview a move for one stop or shift later stops on its original local day. After three matching moves, the demo offers to save the choice. The demo preference is shared with the sample trip pending per-account settings.
 - Save reusable addresses and pins for a trip. Pick a saved hotel or home for stops that include a return.
 - View scheduled pins across all days or filter to a day. Add Brazilian coordinates to new stops and open driving directions for the next stop. Daily distance covers bundled sample legs, with unknown legs called out.
-- Add companions by name. Track whole shopping quantities and check out partial purchases. Record equal or custom bill shares in Brazilian reais. A short allocation leaves a visible open balance and creates debts only for assigned amounts.
+- Add companions by name. Check items off the shared shopping list and record partial purchases in whole quantities. Record equal or custom bill shares in Brazilian reais. A short allocation leaves a visible open balance and creates debts only for assigned amounts. A traveler can claim part or all of the remaining amount later.
 - Persist changes in PostgreSQL. Axum locks the sample trip while applying changes and calculates the itinerary and balances for the Astro server. The API logs database failures as structured warnings.
 
 Repayments reserve the recorded amount while awaiting review. Confirmation reduces the assigned balance. The demo lets you simulate the recipient confirming, or the creator confirming for an unregistered companion.

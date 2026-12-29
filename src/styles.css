@@ -92,3 +92,8 @@ legend{font-size:.83rem;font-weight:650}
 .avatar.photo{object-fit:cover;flex:none}
 .traveler-profile{min-width:0;overflow-wrap:anywhere}
 .traveler-profile input[type=file]{max-width:100%}
+.shopping-check{display:flex;align-items:center;gap:.5rem;padding:0;background:transparent;color:var(--forest);text-align:left}
+.shopping-check:hover{background:transparent;color:var(--accent)}
+.shopping-check span{display:grid;place-items:center;width:1rem;height:1rem;flex:none;border:1px solid #639372;border-radius:4px}
+.shopping-check[aria-checked=true] span{background:var(--forest);color:white}
+.shopping-check:disabled{cursor:default}

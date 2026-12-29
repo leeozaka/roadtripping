@@ -96,6 +96,14 @@ try {
         payload.confirm = fields.confirm === 'yes';
       }
       if (action === 'move_default') payload.mode = fields.mode || null;
+      if (action === 'claim_open_bill') {
+        payload.id = Number(fields.id);
+        if (!secureWorkspace) payload.person = Number(fields.person);
+      }
+      if (action === 'set_shopping_checked') {
+        payload.id = Number(fields.id);
+        payload.checked = fields.checked === 'yes';
+      }
       if (action === 'add_shopping_item') payload.quantity = Number(fields.quantity);
       if (action === 'bill') {
         payload.payer = Number(fields.payer);
@@ -410,13 +418,36 @@ const days = Object.entries(trip?.days ?? {}) as [string, any[]][];
         <div class="panel list">
           {trip.bills.map(bill => <article>
             <div><h3>{bill.title}</h3><p class="muted">Paid by {bill.payer}</p>
-            {bill.warning && <p class="bill-warning">⚠ {bill.open} still open</p>}</div>
+            {bill.warning && <>
+              <p class="bill-warning">⚠ {bill.open} still open</p>
+              <details><summary>Claim open amount</summary>
+                <form method="post" class="fields">
+                  <input type="hidden" name="action" value="claim_open_bill" />
+                  <input type="hidden" name="id" value={bill.id} />
+                  {!trip.viewer && <label>Claim as<select name="person">
+                    {trip.people.map((name, id) => <option value={id}>{name}</option>)}
+                  </select></label>}
+                  <label>Amount (BRL)<input name="amount" required inputmode="decimal" /></label>
+                  <button>Claim amount</button>
+                </form>
+              </details>
+            </>}</div>
             <strong>{bill.total}</strong>
           </article>)}
         </div>
         <h2 class="subsection">Shopping list</h2>
         <div class="panel list">
-          {trip.shopping.map(item => <article><strong>{item.title}</strong><span>{item.purchased} of {item.needed} bought</span></article>)}
+          {trip.shopping.map(item => <article>
+            <form method="post">
+              <input type="hidden" name="action" value="set_shopping_checked" />
+              <input type="hidden" name="id" value={item.id} />
+              <input type="hidden" name="checked" value={item.checked ? 'no' : 'yes'} />
+              <button class="shopping-check" role="checkbox" aria-checked={String(item.checked)} disabled={item.remaining === 0}>
+                <span aria-hidden="true">{item.checked ? '✓' : ''}</span>{item.title}
+              </button>
+            </form>
+            <span class="muted">{item.purchased} of {item.needed} bought</span>
+          </article>)}
           <form method="post" class="fields">
             <input type="hidden" name="action" value="add_shopping_item" />
             <label>Item<input name="title" required maxlength="160" placeholder="Water" /></label>

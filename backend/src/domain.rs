@@ -2,7 +2,7 @@ use crate::profile::{ProfileInput, TravelerProfile};
 use crate::routes::{self, Pin};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use chrono_tz::Tz;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize, Deserialize)]
@@ -84,6 +84,8 @@ pub struct ShoppingItem {
     pub title: String,
     pub needed: u32,
     pub purchased: u32,
+    #[serde(default)]
+    pub checked: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,6 +94,12 @@ pub struct Bill {
     pub payer: usize,
     pub total: i64,
     pub shares: BTreeMap<usize, i64>,
+}
+
+impl Bill {
+    fn open(&self) -> i64 {
+        self.total - self.shares.values().sum::<i64>()
+    }
 }
 
 fn demo_account_holders() -> BTreeSet<usize> {
@@ -179,6 +187,15 @@ pub enum Action {
         reviewer: Option<usize>,
         confirm: bool,
     },
+    ClaimOpenBill {
+        id: usize,
+        person: Option<usize>,
+        amount: String,
+    },
+    SetShoppingChecked {
+        id: usize,
+        checked: bool,
+    },
     AddShoppingItem {
         title: String,
         quantity: u32,
@@ -188,10 +205,45 @@ pub enum Action {
         payer: usize,
         total: String,
         participants: Vec<usize>,
+        #[serde(default, deserialize_with = "optional_index_map")]
         custom: Option<BTreeMap<usize, String>>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "index_map")]
         purchases: BTreeMap<usize, u32>,
     },
+}
+
+// JSON object keys reach internally tagged actions as strings.
+fn parse_indices<T>(values: BTreeMap<String, T>) -> Result<BTreeMap<usize, T>, &'static str> {
+    values
+        .into_iter()
+        .map(|(key, value)| {
+            let id = key
+                .parse::<usize>()
+                .ok()
+                .filter(|id| id.to_string() == key)
+                .ok_or("Expected a numeric index.")?;
+            Ok((id, value))
+        })
+        .collect()
+}
+
+fn index_map<'de, D, T>(input: D) -> Result<BTreeMap<usize, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    parse_indices(BTreeMap::deserialize(input)?).map_err(D::Error::custom)
+}
+
+fn optional_index_map<'de, D, T>(input: D) -> Result<Option<BTreeMap<usize, T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<BTreeMap<String, T>>::deserialize(input)?
+        .map(parse_indices)
+        .transpose()
+        .map_err(D::Error::custom)
 }
 
 pub(crate) fn required(value: String) -> Result<String, &'static str> {
@@ -307,6 +359,11 @@ impl Trip {
             } if id != person => {
                 Err("Confirm that the companion agreed to share these details with this trip.")
             }
+            Action::ClaimOpenBill { id, amount, .. } => self.apply(Action::ClaimOpenBill {
+                id,
+                person: Some(person),
+                amount,
+            }),
             Action::ReviewRepayment { id, confirm, .. } => self.apply(Action::ReviewRepayment {
                 id,
                 confirm,
@@ -545,6 +602,26 @@ impl Trip {
                     RepaymentStatus::Declined
                 };
             }
+            Action::ClaimOpenBill { id, person, amount } => {
+                let person = person
+                    .filter(|person| {
+                        *person < self.people.len() && !self.former_account_holders.contains(person)
+                    })
+                    .ok_or("Choose a current traveler.")?;
+                let bill = self.bills.get_mut(id).ok_or("Bill not found.")?;
+                let amount = cents(&amount)?;
+                if amount <= 0 || amount > bill.open() {
+                    return Err("Enter a positive amount within the bill's open balance.");
+                }
+                *bill.shares.entry(person).or_default() += amount;
+            }
+            Action::SetShoppingChecked { id, checked } => {
+                let item = self
+                    .shopping
+                    .get_mut(id)
+                    .ok_or("Shopping item not found.")?;
+                item.checked = checked;
+            }
             Action::AddShoppingItem { title, quantity } => {
                 if !(1..=10_000).contains(&quantity) {
                     return Err("Enter a whole quantity between 1 and 10,000.");
@@ -553,6 +630,7 @@ impl Trip {
                     title: required(title)?,
                     needed: quantity,
                     purchased: 0,
+                    checked: false,
                 });
             }
             Action::Bill {
@@ -716,9 +794,10 @@ impl Trip {
         let bills = self
             .bills
             .iter()
-            .map(|bill| {
-                let open = bill.total - bill.shares.values().sum::<i64>();
-                serde_json::json!({"title": bill.title, "payer": self.people[bill.payer],
+            .enumerate()
+            .map(|(id, bill)| {
+                let open = bill.open();
+                serde_json::json!({"id": id, "title": bill.title, "payer": self.people[bill.payer],
                 "total": money(bill.total), "open": money(open), "warning": open > 0})
             })
             .collect::<Vec<_>>();
@@ -740,7 +819,8 @@ impl Trip {
             .enumerate()
             .map(|(id, item)| {
                 serde_json::json!({"id": id, "title": item.title, "needed": item.needed,
-                "purchased": item.purchased, "remaining": item.needed - item.purchased})
+                "purchased": item.purchased, "remaining": item.needed - item.purchased,
+                    "checked": item.checked || item.purchased == item.needed})
             })
             .collect::<Vec<_>>();
         let places = self
@@ -757,7 +837,7 @@ impl Trip {
             "days": days, "backlog": backlog, "bills": bills, "debts": debts, "repayments": repayments, "routes": routes::view(&self.stops, hotel, now),
             "places": places, "hotel_id": self.hotel,
             "total": money(self.bills.iter().map(|bill| bill.total).sum()),
-            "open": money(self.bills.iter().map(|bill| bill.total - bill.shares.values().sum::<i64>()).sum()),
+            "open": money(self.bills.iter().map(Bill::open).sum()),
             "move_default": self.move_default,
             "suggested_default": self.last_move.filter(|mode| self.consecutive_moves >= 3 && Some(*mode) != self.move_default)})
     }
@@ -1156,6 +1236,68 @@ mod tests {
             trip.bills.last().unwrap().shares,
             BTreeMap::from([(0, 34), (1, 33), (2, 33)])
         );
+    }
+
+    #[test]
+    fn shopper_can_check_an_item_before_recording_a_receipt() {
+        let mut trip = sample();
+        trip.apply(Action::AddShoppingItem {
+            title: "Water".into(),
+            quantity: 3,
+        })
+        .unwrap();
+        trip.apply(Action::SetShoppingChecked {
+            id: 0,
+            checked: true,
+        })
+        .unwrap();
+        assert_eq!(trip.view()["shopping"][0]["checked"], true);
+        assert_eq!(trip.view()["shopping"][0]["purchased"], 0);
+        assert_eq!(trip.view()["shopping"][0]["remaining"], 3);
+        trip.apply(Action::SetShoppingChecked {
+            id: 0,
+            checked: false,
+        })
+        .unwrap();
+        assert_eq!(trip.view()["shopping"][0]["checked"], false);
+    }
+
+    #[test]
+    fn signed_in_traveler_can_claim_part_of_a_bill_without_assigning_someone_else() {
+        let mut trip = sample();
+        let claim = |amount: &str| Action::ClaimOpenBill {
+            id: 0,
+            person: Some(1),
+            amount: amount.into(),
+        };
+        trip.apply_as(claim("10,00"), 0).unwrap();
+        assert_eq!(trip.bills[0].shares.get(&0), Some(&3000));
+        assert_eq!(trip.bills[0].shares.get(&1), Some(&1500));
+        assert_eq!(trip.view()["open"], "R$ 5,00");
+        assert!(trip.apply_as(claim("5,01"), 0).is_err());
+        trip.apply_as(claim("5"), 0).unwrap();
+        assert_eq!(trip.view()["bills"][0]["warning"], false);
+        assert_eq!(trip.balances()[&(0, 2)], 3500);
+    }
+
+    #[test]
+    fn json_bill_action_accepts_custom_amounts_and_shopping_quantities() {
+        let mut trip = sample();
+        trip.apply(Action::AddShoppingItem {
+            title: "Water".into(),
+            quantity: 3,
+        })
+        .unwrap();
+        let action = serde_json::from_str(
+            r#"{
+            "action":"bill","title":"Water receipt","payer":2,"total":"50",
+            "participants":[0,1],"custom":{"0":"20","1":"15"},"purchases":{"0":2}
+        }"#,
+        )
+        .unwrap();
+        trip.apply(action).unwrap();
+        assert_eq!(trip.bills.last().unwrap().open(), 1500);
+        assert_eq!(trip.shopping[0].purchased, 2);
     }
 
     #[test]
